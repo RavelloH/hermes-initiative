@@ -10,10 +10,22 @@ import sqlite3,time
 
 FIELDS=frozenset(("start","end","low","high","gap","max_daily","min_gap_minutes","cooldown_minutes"))
 DEFAULTS=dict(start=540,end=1410,low=2,high=4,gap=90,max_daily=4,min_gap_minutes=90,cooldown_minutes=15)
-# Fixed conservative autonomous limits. Only the normal Agent/operator can
-# configure values outside these limits or grant/revoke cadence autonomy.
-LIMITS=dict(start=(540,1320),end=(600,1410),low=(1,4),high=(1,4),
-            gap=(60,720),max_daily=(1,4),min_gap_minutes=(60,720),cooldown_minutes=(15,720))
+# Absolute ceilings for autonomous grants. The owner can narrow these per
+# field; existing scheduling defaults remain unchanged.
+LIMITS=dict(start=(0,1439),end=(1,1440),low=(1,12),high=(1,12),
+            gap=(5,1440),max_daily=(1,12),min_gap_minutes=(5,1440),cooldown_minutes=(0,1440))
+
+def limits(raw):
+    custom=raw.get("cadence_limits",{})
+    if not isinstance(custom,dict) or set(custom)-FIELDS:
+        raise ValueError("invalid cadence_limits fields")
+    result=dict(LIMITS)
+    for k,bounds in custom.items():
+        lo,hi=LIMITS[k]
+        if not isinstance(bounds,(list,tuple)) or len(bounds)!=2 or any(type(v) is not int for v in bounds) or not lo<=bounds[0]<=bounds[1]<=hi:
+            raise ValueError(f"cadence_limits.{k} must be an ordered integer pair within [{lo}, {hi}]")
+        result[k]=tuple(bounds)
+    return result
 
 def values(raw):
     return {k:raw.get(k,v) for k,v in DEFAULTS.items()}
@@ -23,8 +35,9 @@ def validate_changes(raw,changes):
     from .management import policy
     if not isinstance(changes,dict) or not changes or set(changes)-FIELDS:
         raise ValueError("Only pacing fields can be changed")
+    allowed=limits(raw)
     for k,v in changes.items():
-        lo,hi=LIMITS[k]
+        lo,hi=allowed[k]
         if type(v) is not int or not lo<=v<=hi:
             raise ValueError(f"{k} must be between {lo} and {hi}")
     proposed={**raw,**changes}
@@ -104,7 +117,7 @@ def apply(ctx,data,action,changes=None,*,authorize=authorized_run):
         run=authorize(ctx,home,data,raw)
         if action=="get":
             if changes:raise ValueError("get does not accept changes")
-            return {"ok":True,"cadence":values(raw),"limits":LIMITS,"schedule_effective":"next local day"}
+            return {"ok":True,"cadence":values(raw),"limits":limits(raw),"schedule_effective":"next local day"}
         if action!="adjust":raise ValueError("unknown action")
         proposed=validate_changes(raw,changes)
         # At most one successful adjustment per exact run; no repeated escalation.
@@ -120,4 +133,4 @@ def apply(ctx,data,action,changes=None,*,authorize=authorized_run):
         saved=config(home)
         if saved!=proposed or fingerprint(saved)!=fingerprint(raw):
             raise RuntimeError("Cadence write not verified")
-        return {"ok":True,"cadence":values(saved),"schedule_effective":"next local day","current_run":"unchanged"}
+        return {"ok":True,"cadence":values(saved),"limits":limits(saved),"schedule_effective":"next local day","current_run":"unchanged"}

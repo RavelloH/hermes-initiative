@@ -23,6 +23,10 @@ plugins:
           delivery_enabled: false
           enabled_toolsets: [] # e.g. [xumu_stickers, search, recalloom]
           cadence_autonomy: false
+          # Optional owner-authorized range overrides (omitted fields use defaults):
+          # cadence_limits:
+          #   high: [1, 6]
+          #   max_daily: [1, 6]
           # Optional operator-only gate (omit this mapping to disable):
           # gate_hook:
           #   script: /absolute/trusted/contact_gate.py
@@ -71,6 +75,7 @@ Do not enable live delivery on an unvalidated runtime or production account.
 | binding | Exact same-profile private route; optional thread_id |
 | enabled_toolsets | Explicit approved plugin toolsets, search or named enabled MCP services; empty by default |
 | cadence_autonomy | Opt in to the separate, bounded Cron pacing tool; false by default |
+| cadence_limits | Optional owner-authorized per-field ranges, within the autonomous ceilings below |
 
 ### Switching channels
 
@@ -186,17 +191,32 @@ The handler verifies the native Cron execution, same profile, exact owned
 job, consumed permit, current security fingerprint and deadline. Ordinary
 chats, unrelated or delegated Cron runs and manual fires cannot use it.
 Only one adjustment attempt is allowed per run. The tool cannot alter
-permissions, routing, prompt, enablement, timezone or unanswered weights.
+permissions, routing, prompt, enablement, timezone, unanswered weights or
+its own `cadence_limits`. Call the pacing tool's get action to read the
+effective ranges before adjusting.
 
-| Field | Autonomous range (inclusive) |
+| Field | Default autonomous range (inclusive) |
 | --- | --- |
-| start | 540–1320 (09:00–22:00) |
-| end | 600–1410 (10:00–23:30) |
-| low / high | 1–4 opportunities |
-| gap | 60–720 minutes |
-| max_daily | 1–4 confirmed contacts |
-| min_gap_minutes | 60–720 minutes |
-| cooldown_minutes | 15–720 minutes |
+| start | 0–1439 (00:00–23:59) |
+| end | 1–1440 (00:01–24:00) |
+| low / high | 1–12 opportunities |
+| gap | 5–1440 minutes |
+| max_daily | 1–12 confirmed contacts |
+| min_gap_minutes | 5–1440 minutes |
+| cooldown_minutes | 0–1440 minutes |
+
+The owner or explicitly authorized normal Agent may narrow each range
+with `cadence_limits`, for example `{high: [1, 6], max_daily: [1, 6]}`.
+Omitted fields retain the default ranges; management updates merge
+specified fields with previously configured limits. Set a field back to
+its full default range to restore that grant. Ranges must be ordered
+integer pairs within the table's absolute autonomous ceilings. A grant
+restricts Cron changes, not existing owner-set scheduling values; changing
+a grant alone does not rewrite the current schedule or enable autonomy.
+Default scheduling values remain unchanged. The limits are security
+configuration, so changing them invalidates pending permissions. The
+scheduler still requires a same-day feasible window (start < end);
+overnight windows are not supported.
 
 Partial updates must leave the resulting schedule feasible. The existing
 day's sampled opportunities are retained; changed start/end/count/gap

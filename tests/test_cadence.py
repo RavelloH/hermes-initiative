@@ -5,7 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace as NS
 from unittest.mock import patch,MagicMock
-from hermes_initiative.cadence import validate_changes,freeze,frozen_config,apply,authorized_run
+from hermes_initiative.cadence import validate_changes,freeze,frozen_config,apply,authorized_run,limits,values,DEFAULTS
 from hermes_initiative.management import fingerprint,policy
 from hermes_initiative.runtime import job_key,config
 from hermes_initiative.core import Store,Daily,Activity,Policy,delivery_decision
@@ -63,7 +63,7 @@ class CadenceTests(unittest.TestCase):
         self.assertNotEqual(job_key(timezone(timedelta(hours=1)),Daily(),self.b),self.key)
         for key,val in (("enabled",False),("delivery_enabled",False),("prompt","other"),("binding",None),
                         ("enabled_toolsets",[]),("cadence_autonomy",False),("utc_offset_minutes",480),
-                        ("unanswered_weights",[1,0])):
+                        ("unanswered_weights",[1,0]),("cadence_limits",{"high":[1,5]})):
             self.assertNotEqual(fingerprint({**self.raw,key:val}),fingerprint(self.raw),key)
     def test_current_delivery_policy_frozen(self):
         changed=validate_changes(self.raw,{"cooldown_minutes":720,"max_daily":1})
@@ -76,7 +76,7 @@ class CadenceTests(unittest.TestCase):
         with self.assertRaises(PermissionError):frozen_config(self.store,self.run,{**changed,"prompt":"changed"})
     def test_bounds_no_privilege_fields(self):
         for changes in ({"binding":None},{"enabled":False},{"enabled_toolsets":[]},{"delivery_enabled":False},{"prompt":"x"},
-                        {"cadence_autonomy":False},{"max_daily":5},{"cooldown_minutes":0},{"start":0},{"end":1440},{"high":True},
+                        {"cadence_autonomy":False},{"cadence_limits":{"high":[1,12]}},{"max_daily":13},{"cooldown_minutes":-1},{"start":-1},{"end":1441},{"high":True},{"gap":4},{"min_gap_minutes":4},
                         {"low":4,"high":1},{"unanswered_weights":[1,0]}):
             with self.subTest(changes=changes),self.assertRaises(ValueError):validate_changes(self.raw,changes)
     def test_one_adjustment_and_narrow_write(self):
@@ -115,3 +115,48 @@ class CadenceTests(unittest.TestCase):
         self.assertEqual(first,changed)
         tomorrow=self.store.ensure_day(self.key,self.now+timedelta(days=1),Daily(600,601,1,1,60),random.Random(3))
         self.assertEqual(datetime.fromtimestamp(tomorrow[0],timezone.utc).hour,10)
+
+    def test_expanded_defaults_do_not_change_current_pacing(self):
+        self.assertEqual(values(self.raw),DEFAULTS)
+        changed=validate_changes(self.raw,{"start":0,"end":1440,"low":1,"high":12,
+                                          "gap":5,"max_daily":12,"min_gap_minutes":5,"cooldown_minutes":0})
+        self.assertEqual(changed["high"],12)
+        self.assertEqual(fingerprint(changed),fingerprint(self.raw))
+        self.assertEqual(limits(self.raw)["start"],(0,1439))
+        self.assertEqual(limits(self.raw)["max_daily"],(1,12))
+
+    def test_custom_limits_and_feasibility(self):
+        raw={**self.raw,"cadence_limits":{"high":[2,6],"cooldown_minutes":[30,120]}}
+        self.assertEqual(limits(raw)["high"],(2,6))
+        self.assertEqual(limits(raw)["start"],(0,1439))
+        self.assertEqual(validate_changes(raw,{"high":6,"cooldown_minutes":30})["high"],6)
+        for changes in ({"high":7},{"cooldown_minutes":29},{"cadence_limits":{"high":[1,12]}},
+                        {"start":1439,"end":1440,"high":6}):
+            with self.assertRaises(ValueError):validate_changes(raw,changes)
+        with self.assertRaises(PermissionError):frozen_config(self.store,self.run,raw)
+        # Owner-set existing values outside a grant are retained unless edited.
+        self.assertEqual(validate_changes(raw,{"high":3})["high"],3)
+
+    def test_malformed_limits_refused(self):
+        from hermes_initiative.shadow import settings
+        for bad in (None,[],{"unknown":[1,2]},{"start":[-1,10]},{"end":[10,9]},
+                    {"high":[1,13]},{"gap":[0,5]},{"cooldown_minutes":[False,10]},
+                    {"high":[1]},{"high":"1,12"}):
+            with self.subTest(bad=bad),self.assertRaises(ValueError):
+                settings({**self.raw,"cadence_limits":bad})
+
+    def test_effective_limit_read_and_narrow_write(self):
+        self.raw["cadence_limits"]={"high":[2,6],"max_daily":[1,6]}
+        self.write(self.raw)
+        auth=lambda *a:self.run
+        result=apply(self.ctx,self.data,"get",authorize=auth)
+        self.assertEqual(result["limits"]["high"],(2,6))
+        with self.assertRaises(ValueError):
+            apply(self.ctx,self.data,"adjust",{"high":7},authorize=auth)
+        with self.assertRaises(ValueError):
+            apply(self.ctx,self.data,"adjust",{"cadence_limits":{"high":[1,12]}},authorize=auth)
+        self.ctx.set_config.assert_not_called()
+        result=apply(self.ctx,self.data,"adjust",{"high":6},authorize=auth)
+        self.assertEqual(result["limits"]["high"],(2,6))
+        self.ctx.set_config.assert_called_once_with("inference",{"high":6})
+        self.assertEqual(config(self.home)["cadence_limits"],self.raw["cadence_limits"])

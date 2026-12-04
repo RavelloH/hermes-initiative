@@ -12,7 +12,7 @@ from .core import Policy
 from datetime import timedelta
 import hashlib,json
 
-EDITABLE={"enabled","utc_offset_minutes","start","end","low","high","gap","prompt","cooldown_minutes","delivery_enabled","max_daily","min_gap_minutes","unanswered_weights","enabled_toolsets","cadence_autonomy"}
+EDITABLE={"enabled","utc_offset_minutes","start","end","low","high","gap","prompt","cooldown_minutes","delivery_enabled","max_daily","min_gap_minutes","unanswered_weights","enabled_toolsets","cadence_autonomy","cadence_limits"}
 
 def policy(raw):
     minutes=raw.get("cooldown_minutes",15)
@@ -27,7 +27,7 @@ def policy(raw):
 def fingerprint(raw):
     """Fail closed on every non-pacing change, including unknown new fields."""
     from .cadence import FIELDS
-    return hashlib.sha256(b"initiative-security-v1\x00"+json.dumps({k:v for k,v in raw.items() if k not in FIELDS},sort_keys=True,ensure_ascii=False,separators=(",",":")).encode()).hexdigest()
+    return hashlib.sha256(b"initiative-security-v2\x00"+json.dumps({k:v for k,v in raw.items() if k not in FIELDS},sort_keys=True,ensure_ascii=False,separators=(",",":")).encode()).hexdigest()
 
 def binding_for_turn(ctx,home):
     from gateway.session_context import bound_session_env,bound_session_key
@@ -62,14 +62,20 @@ def apply(ctx,root,data,action,changes=None,*,resolve=binding_for_turn):
                 raise PermissionError("Initiative is bound to another private conversation; stop it there first")
         if action=="rebind" and raw.get("enabled") is True:
             raise PermissionError("Stop Initiative before rebinding")
+        from .cadence import limits
         if action=="get-config":
-            return {"ok":True,"config":{k:v for k,v in raw.items() if k in EDITABLE},"bound":bool(raw.get("binding")),"bound_platform":previous.source if previous else None}
+            return {"ok":True,"config":{k:v for k,v in raw.items() if k in EDITABLE},"effective_cadence_limits":limits(raw),"bound":bool(raw.get("binding")),"bound_platform":previous.source if previous else None}
         if action not in ("configure","start","stop","rebind","unbind"):raise ValueError("unknown action")
         if changes is None:changes={}
         if not isinstance(changes,dict) or set(changes)-EDITABLE:
             raise ValueError("Only Initiative scheduling and prompt settings are editable")
         if action!="configure" and changes:raise ValueError("Use configure for policy edits")
         proposed={**raw,**changes,"binding":asdict(b)}
+        if "cadence_limits" in changes:
+            # Native settings writer merges mappings. Resolve a partial
+            # owner update explicitly, preserving other authorized ranges.
+            limits({"cadence_limits":changes["cadence_limits"]})
+            proposed["cadence_limits"]={**raw.get("cadence_limits",{}),**changes["cadence_limits"]}
         if action=="start":proposed["enabled"]=True
         if action in ("stop","rebind","unbind"):proposed["enabled"]=False
         if action=="unbind":proposed["binding"]=None
@@ -113,6 +119,6 @@ def apply(ctx,root,data,action,changes=None,*,resolve=binding_for_turn):
             result=manage("inference-install",root,data)
         else:
             result=manage("inference-remove",root,data)
-        return {**result,"config":{k:v for k,v in proposed.items() if k in EDITABLE},
+        return {**result,"config":{k:v for k,v in proposed.items() if k in EDITABLE},"effective_cadence_limits":limits(proposed),
                 "bound":bool(proposed.get("binding")),"bound_platform":b.source if proposed.get("binding") else None,
                 "delivery":"experimental opt-in configured" if proposed.get("delivery_enabled") and proposed.get("enabled") else "local inference only"}

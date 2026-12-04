@@ -10,7 +10,7 @@ def setup_cli(parser):
     parser.add_argument("action",nargs="?",default="status",choices=["status","preview","tick","shadow-install","shadow-remove","inference-status","inference-install","inference-remove","inference-prune","doctor"])
 
 def settings(raw):
-    if not isinstance(raw,dict) or set(raw)-{"enabled","utc_offset_minutes","start","end","low","high","gap","binding","prompt","cooldown_minutes","delivery_enabled","max_daily","min_gap_minutes","unanswered_weights","enabled_toolsets","cadence_autonomy","gate_hook"}:
+    if not isinstance(raw,dict) or set(raw)-{"enabled","utc_offset_minutes","start","end","low","high","gap","binding","prompt","cooldown_minutes","delivery_enabled","max_daily","min_gap_minutes","unanswered_weights","enabled_toolsets","cadence_autonomy","cadence_limits","gate_hook"}:
         raise ValueError("invalid shadow settings")
     enabled=raw.get("enabled",False)
     offset=raw.get("utc_offset_minutes",480)
@@ -20,6 +20,8 @@ def settings(raw):
     if "prompt" in raw and (not isinstance(raw["prompt"],str) or len(raw["prompt"].encode("utf8"))>8192):raise ValueError("invalid prompt (max 8192 bytes)")
     if "cooldown_minutes" in raw and (type(raw["cooldown_minutes"]) is not int or not 0<=raw["cooldown_minutes"]<=1440):raise ValueError("invalid cooldown")
     if type(raw.get("delivery_enabled",False)) is not bool or type(raw.get("cadence_autonomy",False)) is not bool:raise ValueError("invalid opt-in")
+    from .cadence import limits
+    limits(raw)
     from .gate_hook import settings as hook_settings
     hook_settings(raw)
     from .toolsets import selected_toolsets
