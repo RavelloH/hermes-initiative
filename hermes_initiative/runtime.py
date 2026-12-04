@@ -22,7 +22,7 @@ def config(home):
     return raw
 
 def job_key(tz,rule,binding):
-    return "inference-"+hashlib.sha256(repr((tz,rule,binding)).encode()).hexdigest()[:24]
+    return "inference-"+hashlib.sha256(repr((tz,binding)).encode()).hexdigest()[:24]
 
 def tick(home,namespace,*,clock=None,rng=None,require_installed=False):
     from contextlib import closing
@@ -78,13 +78,23 @@ def _tick(home,namespace,*,clock=None,rng=None):
             with store.tx() as db:
                 db.execute("""UPDATE occurrences SET status=?,reason='native_terminal' WHERE status IN ('claimed','unknown')
                     AND (job,due)=(SELECT job,due FROM native_links WHERE run=?)""",(state,run))
-    plan=store.ensure_day(key,now,rule,rng)
-    if not any(0<=now.timestamp()-x<60 for x in plan):return {"status":"not_due"}
+    # Upgrade without resampling the same day's existing opportunities.
+    legacy="inference-"+hashlib.sha256(repr((tz,rule,binding)).encode()).hexdigest()[:24]
+    day=now.date().isoformat()
+    base=int(now.replace(hour=0,minute=0,second=0,microsecond=0).timestamp())
+    with store.tx() as db:
+        if legacy!=key and db.execute("SELECT 1 FROM plans WHERE job=? AND day=?",(legacy,day)).fetchone():
+            if db.execute("INSERT OR IGNORE INTO plans VALUES (?,?)",(key,day)).rowcount:
+                db.execute("UPDATE occurrences SET job=? WHERE job=? AND status='scheduled' AND due>=? AND due<?",(key,legacy,base,base+86400))
+    store.ensure_day(key,now,rule,rng)
+    with store.tx() as db:
+        if not db.execute("SELECT 1 FROM occurrences WHERE job=? AND status='scheduled' AND due BETWEEN ? AND ? LIMIT 1",(key,stamp-59,stamp)).fetchone():
+            return {"status":"not_due"}
     from .compat import require_inference
     require_inference(bool(raw.get("delivery_enabled")))
-    from .toolsets import checked_toolsets
+    from .toolsets import effective_toolsets
     from ruamel.yaml import YAML
-    toolsets=checked_toolsets(raw,YAML(typ="safe",pure=True).load((home/"config.yaml").read_text(encoding="utf-8-sig")) or {})
+    toolsets=effective_toolsets(raw,YAML(typ="safe",pure=True).load((home/"config.yaml").read_text(encoding="utf-8-sig")) or {})
     # Prevent another job configuration from overlapping an in-flight claim.
     with store.tx() as db:
         if db.execute("SELECT 1 FROM occurrences WHERE status='claimed' LIMIT 1").fetchone():
@@ -110,10 +120,13 @@ def _tick(home,namespace,*,clock=None,rng=None):
         if config(home)!=raw or read_live_activity().revision!=activity.revision:
             raise RuntimeError("stale configuration or activity")
         def guard(run):
+            from .cadence import freeze
+            freeze(store,run,raw)
             if raw.get("delivery_enabled"):
                 from .bridge_intents import reserve_intent
                 reserve_intent(store,run,raw)
             return install_monitor(home,namespace,run,expected_config=fingerprint(raw))
         a=arm_once(links,request,clock=clock,guard=guard)
         if a is None:raise RuntimeError("not armed")
-    return dispatch(store,key,now,activity,policy(raw),rng,binding.scope,read_messages,submit,grace=59,run_timeout=300,prompt=raw.get("prompt",""),toolsets=toolsets,target_platform=binding.source)
+    from .gate_hook import settings as hook_settings
+    return dispatch(store,key,now,activity,policy(raw),rng,binding.scope,read_messages,submit,grace=59,run_timeout=300,prompt=raw.get("prompt",""),toolsets=toolsets,target_platform=binding.source,gate_hook=hook_settings(raw),rule=rule,clock=clock)

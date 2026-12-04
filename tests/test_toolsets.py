@@ -11,16 +11,33 @@ class ToolsetTests(unittest.TestCase):
         self.assertEqual(selected_toolsets({}),[])
         self.assertEqual(selected_toolsets({"enabled_toolsets":[]}),[])
         self.assertEqual(selected_toolsets({"enabled_toolsets":["no_mcp"]}),["no_mcp"])
-        self.assertEqual(selected_toolsets({"enabled_toolsets":["xumu_stickers","xumu_stickers"]}),["xumu_stickers","no_mcp"])
+        self.assertEqual(selected_toolsets({"enabled_toolsets":["xumu_stickers","xumu_stickers"]}),["xumu_stickers"])
+        self.assertEqual(checked_toolsets({"enabled_toolsets":["xumu_stickers"]},{}),["xumu_stickers","no_mcp"])
     def test_broad_or_direct_toolsets_refused(self):
-        for invalid in ("all","*","initiative","terminal","messaging","cronjob","mcp-test","hermes-cli","memory","bad name"):
+        for invalid in ("all","*","initiative","terminal","messaging","cronjob","web","browser","initiative_cadence","hermes-cli","memory","bad name"):
             with self.subTest(invalid=invalid),self.assertRaises(ValueError):
                 selected_toolsets({"enabled_toolsets":[invalid]})
         for invalid in (None,"xumu_stickers",{"xumu_stickers":True},[1]):
             with self.assertRaises(ValueError):selected_toolsets({"enabled_toolsets":invalid})
-    def test_bare_mcp_alias_refused(self):
-        with self.assertRaises(ValueError):
-            checked_toolsets({"enabled_toolsets":["external"]},{"mcp_servers":{"external":{"command":"fixture"}}})
+    def test_explicit_mcp_and_search(self):
+        from cron.scheduler import _resolve_cron_enabled_toolsets
+        cfg={"mcp_servers":{"recalloom":{"command":"fixture"},"other":{"command":"never"},"off":{"enabled":False,"command":"never"}}}
+        for alias in ("recalloom","mcp-recalloom"):
+            effective=checked_toolsets({"enabled_toolsets":["search",alias,"no_mcp"]},cfg)
+            self.assertEqual(effective,["search","mcp-recalloom"])
+            self.assertEqual(_resolve_cron_enabled_toolsets({"enabled_toolsets":effective},cfg),effective)
+        self.assertEqual(checked_toolsets({"enabled_toolsets":["search"]},cfg),["search","no_mcp"])
+        for bad in ("off","mcp-off","mcp-missing","mcp-terminal"):
+            with self.assertRaises(ValueError):checked_toolsets({"enabled_toolsets":[bad]},cfg)
+    def test_search_bundle_widened_refused(self):
+        with patch.dict("tools.toolsets.TOOLSETS",{"search":{"tools":["web_search","web_extract"],"includes":[]}}):
+            with self.assertRaises(ValueError):checked_toolsets({"enabled_toolsets":["search"]},{})
+    def test_cadence_toolset_opt_in(self):
+        from hermes_initiative.toolsets import effective_toolsets
+        self.assertEqual(effective_toolsets({"cadence_autonomy":True},{}),["initiative_cadence","no_mcp"])
+        self.assertEqual(effective_toolsets({},{}),[])
+        cfg={"mcp_servers":{"recalloom":{"command":"fixture"}}}
+        self.assertEqual(effective_toolsets({"cadence_autonomy":True,"enabled_toolsets":["recalloom"]},cfg),["initiative_cadence","mcp-recalloom"])
     def test_native_resolver_no_mcp(self):
         try:from cron.scheduler import _resolve_cron_enabled_toolsets
         except ImportError:self.skipTest("Hermes not installed")

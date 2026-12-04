@@ -1,6 +1,7 @@
 name: initiative
-version: 0.2.0-beta.3
+version: 0.2.0-beta.4
 description: "Proactive interaction for Hermes Agent with randomized scheduling and detached inference. Proactive messaging beta with native response delivery and user-managed preferences."
 author: RavelloH
 provides_tools:
   - initiative_manage
+  - initiative_adjust_cadence

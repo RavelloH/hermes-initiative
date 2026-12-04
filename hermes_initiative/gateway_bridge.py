@@ -95,6 +95,10 @@ async def process(owner,home,root,*,clock=None):
         sid,current=current_revision(home,binding)
         if current!=rev:
             finish_intent(store,run,"stale");continue
+        from .cadence import frozen_config
+        try: run_config=frozen_config(store,run,raw)
+        except (ValueError,PermissionError):
+            finish_intent(store,run,"stale");continue
         pair=await route(owner,home,binding,sid)
         if pair is None:continue
         source,adapter=pair
@@ -102,12 +106,12 @@ async def process(owner,home,root,*,clock=None):
             holder=f"pid={os.getpid()}:turn=initiative-{uuid.uuid4().hex}"
             if not db.coordination.try_acquire_turn_lease(session_id=sid,holder=holder,ttl_seconds=120,patience_s=.1):continue
             try:
-                if config(home)!=raw or not (root/"inference-enabled").is_file() or not owner._plugin_injection_accepting():
+                if fingerprint(config(home))!=fingerprint(raw) or not (root/"inference-enabled").is_file() or not owner._plugin_injection_accepting():
                     finish_intent(store,run,"stale");continue
                 check=await route(owner,home,binding,sid)
                 if check is None or check[1] is not adapter:continue
                 def latest():
-                    if config(home)!=raw or not (root/"inference-enabled").is_file() or not owner._plugin_injection_accepting():
+                    if fingerprint(config(home))!=fingerprint(raw) or not (root/"inference-enabled").is_file() or not owner._plugin_injection_accepting():
                         raise RuntimeError("configuration changed")
                     with store.tx() as local:
                         if local.execute("SELECT status FROM bridge_intents WHERE run=?",(run,)).fetchone()!=("pending",):
@@ -115,7 +119,7 @@ async def process(owner,home,root,*,clock=None):
                     return activity(home,binding,root,clock().astimezone(tz))
                 result=await asyncio.wait_for(deliver(box,db,home,binding,run=run,session_id=sid,
                     snapshot=Activity(rev),body=candidate.body,deadline=min(deadline,window-1),
-                    policy=policy(raw),clock=clock,read_activity=latest,adapter=adapter,
+                    policy=policy(run_config),clock=clock,read_activity=latest,adapter=adapter,
                     lease_holder=holder,source=source,no_replay=True,claim_lock=lambda:claim_lock(root)),timeout=60)
                 finish_intent(store,run,result)
             except (asyncio.TimeoutError,asyncio.CancelledError):

@@ -92,6 +92,10 @@ class Store:
                 db.execute('ALTER TABLE occurrences ADD COLUMN window_end INTEGER')
             if 'deadline' not in columns:
                 db.execute('ALTER TABLE occurrences ADD COLUMN deadline INTEGER')
+            if 'defer_count' not in columns:
+                db.execute('ALTER TABLE occurrences ADD COLUMN defer_count INTEGER NOT NULL DEFAULT 0')
+            if 'hook_reason' not in columns:
+                db.execute('ALTER TABLE occurrences ADD COLUMN hook_reason TEXT')
             # Legacy plans have no window metadata; fail closed, never replay.
             db.execute("UPDATE occurrences SET status='skipped',reason='legacy_window_unknown' WHERE window_end IS NULL AND status='scheduled'")
 
@@ -129,7 +133,9 @@ class Store:
             if not row: return {'wakeAgent':False,'reason':'not_due'}
             due,end=row
             reason=policy.blocked(a,now)
-            if reason: return {"wakeAgent":False,"reason":reason}
+            if reason:
+                db.execute("UPDATE occurrences SET status='skipped',reason=? WHERE job=? AND due=?",(reason,job,due))
+                return {"wakeAgent":False,"reason":reason}
             if rng.random()>=policy.weights[a.unanswered]:
                 db.execute("UPDATE occurrences SET status='skipped',reason='adaptive' WHERE job=? AND due=?",(job,due))
                 return {"wakeAgent":False,"reason":"adaptive"}
@@ -138,6 +144,49 @@ class Store:
             deadline=min(due+grace,end-1) if run_timeout is None else stamp+run_timeout
             db.execute("UPDATE occurrences SET status='claimed',deadline=? WHERE job=? AND due=?",(deadline,job,due))
             return {'wakeAgent':True,'context':{'job':job,'due':due,'revision':a.revision,'deadline':deadline}}
+
+    def record_hook(self,job,due,decision,reason):
+        with self.tx() as db:
+            changed=db.execute("UPDATE occurrences SET hook_reason=? WHERE job=? AND due=? AND status='claimed'",
+                               (decision+":"+reason,job,due)).rowcount
+            if changed!=1:raise ValueError("not claimed")
+            if decision=="skip":
+                db.execute("UPDATE occurrences SET status='skipped',reason=? WHERE job=? AND due=?",
+                           (reason if reason.startswith("hook_error:") else "skipped_by_hook:"+reason,job,due))
+
+    def defer(self,job,due,now,rule,rng,*,reason="",delay_minutes=20,max_defers=2):
+        """Consume one claim and atomically replace at most one future slot."""
+        if now.tzinfo is None or type(delay_minutes) is not int or delay_minutes<1 or type(max_defers) is not int or max_defers<0:
+            raise ValueError("invalid defer parameters")
+        stamp=now.timestamp()
+        base=int(now.replace(hour=0,minute=0,second=0,microsecond=0).timestamp())
+        with self.tx() as db:
+            row=db.execute("SELECT window_end,defer_count,deadline FROM occurrences WHERE job=? AND due=? AND status='claimed'",(job,due)).fetchone()
+            if row is None:raise ValueError("not claimed")
+            end,count,deadline=row
+            prefix="deferred_by_hook:"+reason
+            finish="defer_no_window"
+            new_due=None
+            if count>=max_defers:
+                finish="defer_max_defers"
+            elif end is not None and deadline is not None and stamp<deadline and base<=due<base+86400:
+                # Round UP to a full minute so the delay is never shortened.
+                import math
+                start=math.ceil((stamp+delay_minutes*60)/60)*60
+                end_bound=min(end,base+86400,base+rule.end*60)
+                existing=db.execute("SELECT due,status FROM occurrences WHERE job=? AND due>=? AND due<? AND due<>?",(job,base,base+86400,due)).fetchall()
+                occupied={t for t,_ in existing}
+                # Keep gap from pending slots and from prior attempted runs,
+                # not from harmless skipped opportunities.
+                anchors=[t for t,status in existing if status!="skipped"]
+                candidates=[t for t in range(start,end_bound,60) if t not in occupied and all(abs(t-a)>=rule.gap*60 for a in anchors)]
+                if candidates:
+                    new_due=rng.choice(candidates)
+                    db.execute("INSERT INTO occurrences(job,due,window_end,defer_count) VALUES (?,?,?,?)",(job,new_due,end,count+1))
+                    finish=None
+            db.execute("UPDATE occurrences SET status='skipped',reason=?,hook_reason=? WHERE job=? AND due=?",
+                       (prefix+(":"+finish if finish else ""),"defer:"+reason,job,due))
+            return {"status":finish or "deferred_by_hook","next_due":new_due}
 
     def finish(self,job,due,status):
         if status not in ("silent","stale","delivered","unknown","failed","generated"):

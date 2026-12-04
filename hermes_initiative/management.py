@@ -12,7 +12,7 @@ from .core import Policy
 from datetime import timedelta
 import hashlib,json
 
-EDITABLE={"enabled","utc_offset_minutes","start","end","low","high","gap","prompt","cooldown_minutes","delivery_enabled","max_daily","min_gap_minutes","unanswered_weights","enabled_toolsets"}
+EDITABLE={"enabled","utc_offset_minutes","start","end","low","high","gap","prompt","cooldown_minutes","delivery_enabled","max_daily","min_gap_minutes","unanswered_weights","enabled_toolsets","cadence_autonomy"}
 
 def policy(raw):
     minutes=raw.get("cooldown_minutes",15)
@@ -25,7 +25,9 @@ def policy(raw):
     return Policy(cooldown=timedelta(minutes=minutes),min_gap=timedelta(minutes=gap),cap=cap,weights=tuple(weights))
 
 def fingerprint(raw):
-    return hashlib.sha256(json.dumps(raw,sort_keys=True,ensure_ascii=False,separators=(",",":")).encode()).hexdigest()
+    """Fail closed on every non-pacing change, including unknown new fields."""
+    from .cadence import FIELDS
+    return hashlib.sha256(b"initiative-security-v1\x00"+json.dumps({k:v for k,v in raw.items() if k not in FIELDS},sort_keys=True,ensure_ascii=False,separators=(",",":")).encode()).hexdigest()
 
 def binding_for_turn(ctx,home):
     from gateway.session_context import bound_session_env,bound_session_key
@@ -80,6 +82,9 @@ def apply(ctx,root,data,action,changes=None,*,resolve=binding_for_turn):
         settings(proposed)
         policy(proposed)
         if proposed.get("enabled"):
+            from .toolsets import effective_toolsets
+            from ruamel.yaml import YAML
+            effective_toolsets(proposed,YAML(typ="safe",pure=True).load((home/"config.yaml").read_text(encoding="utf-8-sig")) or {})
             from .compat import require_inference
             require_inference(bool(proposed.get("delivery_enabled")))
         # The upstream writer atomically updates only our own settings subtree.
@@ -95,7 +100,10 @@ def apply(ctx,root,data,action,changes=None,*,resolve=binding_for_turn):
                 revoke_pending(home,data.name)
             # Native config merge preserves old mappings for YAML null.
             # An explicit scalar replaces the route and retains no IDs.
-            stored={**proposed,"binding":"unbound"} if proposed.get("binding") is None else proposed
+            # Preserve operator-only fields via native partial merge, not by
+            # passing them through the model-facing settings writer.
+            stored={k:v for k,v in proposed.items() if k in EDITABLE or k=="binding"}
+            if stored.get("binding") is None:stored["binding"]="unbound"
             ctx.set_config('inference',stored)
             if config(home)!=proposed:raise RuntimeError('Configuration write not verified')
             if proposed!=raw:

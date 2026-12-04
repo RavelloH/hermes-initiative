@@ -1,0 +1,123 @@
+"""Bounded pacing changes by an exact, authorized Initiative Cron execution.
+
+Pacing is not a permission grant. Existing occurrences and their delivery
+policy are frozen; changed schedule sampling applies on the following day.
+"""
+import json
+from pathlib import Path
+from contextlib import closing
+import sqlite3,time
+
+FIELDS=frozenset(("start","end","low","high","gap","max_daily","min_gap_minutes","cooldown_minutes"))
+DEFAULTS=dict(start=540,end=1410,low=2,high=4,gap=90,max_daily=4,min_gap_minutes=90,cooldown_minutes=15)
+# Fixed conservative autonomous limits. Only the normal Agent/operator can
+# configure values outside these limits or grant/revoke cadence autonomy.
+LIMITS=dict(start=(540,1320),end=(600,1410),low=(1,4),high=(1,4),
+            gap=(60,720),max_daily=(1,4),min_gap_minutes=(60,720),cooldown_minutes=(15,720))
+
+def values(raw):
+    return {k:raw.get(k,v) for k,v in DEFAULTS.items()}
+
+def validate_changes(raw,changes):
+    from .shadow import settings
+    from .management import policy
+    if not isinstance(changes,dict) or not changes or set(changes)-FIELDS:
+        raise ValueError("Only pacing fields can be changed")
+    for k,v in changes.items():
+        lo,hi=LIMITS[k]
+        if type(v) is not int or not lo<=v<=hi:
+            raise ValueError(f"{k} must be between {lo} and {hi}")
+    proposed={**raw,**changes}
+    settings(proposed)
+    policy(proposed)
+    return proposed
+
+def freeze(store,run,raw):
+    from .management import fingerprint
+    payload=json.dumps(values(raw),sort_keys=True,separators=(",",":"))
+    with store.tx() as db:
+        db.execute("""CREATE TABLE IF NOT EXISTS cadence_snapshots(
+            run TEXT PRIMARY KEY, security_hash TEXT NOT NULL, pacing TEXT NOT NULL)""")
+        db.execute("INSERT OR IGNORE INTO cadence_snapshots VALUES (?,?,?)",(run,fingerprint(raw),payload))
+        if db.execute("SELECT security_hash,pacing FROM cadence_snapshots WHERE run=?",(run,)).fetchone()!=(fingerprint(raw),payload):
+            raise RuntimeError("cadence snapshot conflict")
+
+def frozen_config(store,run,raw):
+    from .management import fingerprint
+    with store.tx() as db:
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='cadence_snapshots'").fetchone():
+            return raw
+        row=db.execute("SELECT security_hash,pacing FROM cadence_snapshots WHERE run=?",(run,)).fetchone()
+    if row is None:return raw # legacy intent hash will independently fail closed
+    if row[0]!=fingerprint(raw):raise PermissionError("security configuration changed")
+    pacing=json.loads(row[1])
+    if set(pacing)!=FIELDS or any(type(v) is not int for v in pacing.values()):raise ValueError("invalid cadence snapshot")
+    return {**raw,**pacing}
+
+def authorized_run(ctx,home,data,raw,*,clock=time.time):
+    from .management import fingerprint
+    from .native_activity import parse_binding
+    from .runtime import job_key
+    from .shadow import settings
+    from cron.executions import get_execution,list_executions
+    from hermes_cli.config import get_hermes_home
+    from hermes_cli.profiles import current_profile_name
+    e=ctx.current_cron_execution()
+    if e is None or ctx.in_delegated_child(include_subprocesses=True) or ctx.fork_origin():
+        raise PermissionError("Initiative Cron execution required")
+    if e.source=="direct" or not e.scheduled_instant or e.profile!=(current_profile_name("default") or "default"):
+        raise PermissionError("Scheduled same-profile execution required")
+    if Path(get_hermes_home()).resolve()!=home or data.parent!=(home/"plugin-data").resolve():
+        raise PermissionError("Profile identity mismatch")
+    if raw.get("enabled") is not True or raw.get("cadence_autonomy") is not True or not (data/"inference-enabled").is_file():
+        raise PermissionError("Cadence autonomy disabled")
+    binding=parse_binding(raw.get("binding"))
+    _,tz,rule=settings(raw)
+    path=data/"inference.db"
+    if not path.is_file() or path.is_symlink():raise PermissionError("Missing execution ledger")
+    with closing(sqlite3.connect(path.resolve().as_uri()+"?mode=ro",uri=True)) as db:
+        row=db.execute("""SELECT l.run,l.name,l.scope,l.job,l.phase,l.execution_id,o.status,o.deadline,
+            s.security_hash
+            FROM native_links l JOIN occurrences o ON l.job=o.job AND l.due=o.due
+            JOIN execution_permits p ON p.run=l.run JOIN cadence_snapshots s ON s.run=l.run
+            WHERE l.job_id=?""",(e.job_id,)).fetchone()
+        if not row:raise PermissionError("No owned consumed permit")
+        run,name,scope,job,phase,eid,status,deadline,security=row
+        if name!=e.job_name or scope!=binding.scope or job!=job_key(tz,rule,binding) or phase not in ("submitting","observed") or eid not in (None,e.execution_id) or status!="claimed" or deadline is None or clock()>=deadline or security!=fingerprint(raw):
+            raise PermissionError("Execution no longer authorized")
+    attempts=list_executions(job_id=e.job_id,limit=2)
+    native=get_execution(e.execution_id)
+    if len(attempts)!=1 or attempts[0].get("id")!=e.execution_id or not native or native.get("id")!=e.execution_id or native.get("job_id")!=e.job_id or native.get("status")!="running":
+        raise PermissionError("Native execution identity not verified")
+    return run
+
+def apply(ctx,data,action,changes=None,*,authorize=authorized_run):
+    from .runtime import config
+    from .management import fingerprint
+    data=Path(data).resolve()
+    home=data.parent.parent
+    if not data.is_dir():raise PermissionError("No installed runtime")
+    with closing(sqlite3.connect(data/"config-lock.db",timeout=5,isolation_level=None)) as lock,closing(sqlite3.connect(data/"runtime-lock.db",timeout=5,isolation_level=None)) as runtime:
+        lock.execute("BEGIN IMMEDIATE")
+        runtime.execute("BEGIN IMMEDIATE")
+        raw=config(home)
+        run=authorize(ctx,home,data,raw)
+        if action=="get":
+            if changes:raise ValueError("get does not accept changes")
+            return {"ok":True,"cadence":values(raw),"limits":LIMITS,"schedule_effective":"next local day"}
+        if action!="adjust":raise ValueError("unknown action")
+        proposed=validate_changes(raw,changes)
+        # At most one successful adjustment per exact run; no repeated escalation.
+        with closing(sqlite3.connect(data/"inference.db",timeout=5,isolation_level=None)) as db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("CREATE TABLE IF NOT EXISTS cadence_adjustments(run TEXT PRIMARY KEY, changed_at REAL)")
+            if not db.execute("INSERT OR IGNORE INTO cadence_adjustments VALUES (?,?)",(run,time.time())).rowcount:
+                db.rollback()
+                raise PermissionError("Cadence adjustment already used this run")
+            db.commit()
+        # Use native scoped settings API; never write routes, prompts or tool lists.
+        ctx.set_config("inference",changes)
+        saved=config(home)
+        if saved!=proposed or fingerprint(saved)!=fingerprint(raw):
+            raise RuntimeError("Cadence write not verified")
+        return {"ok":True,"cadence":values(saved),"schedule_effective":"next local day","current_run":"unchanged"}

@@ -35,10 +35,13 @@ def status(root,data):
     result={"ok":True,"mode":"inference","configured":enabled,"armed":(data/MARKER).is_file(),
             "checker":"conflict" if len(matches)>1 or any(not owned(j) for j in matches) else
             ("enabled" if matches and matches[0].get("enabled") else "paused" if matches else "absent")}
-    from .toolsets import selected_toolsets
+    from .toolsets import effective_toolsets
+    from ruamel.yaml import YAML
     result["delivery_configured"]=bool(raw.get("delivery_enabled"))
     result["bound_platform"]=(raw.get("binding") or {}).get("source")
-    result["enabled_toolsets"]=selected_toolsets(raw)
+    result["cadence_autonomy"]=raw.get("cadence_autonomy",False)
+    try:result["enabled_toolsets"]=effective_toolsets(raw,YAML(typ="safe",pure=True).load((home/"config.yaml").read_text(encoding="utf-8-sig")) or {})
+    except ValueError as exc:result["toolset_error"]=str(exc)
     path=data/"inference.db"
     if path.is_file():
         with closing(sqlite3.connect(path.resolve().as_uri()+"?mode=ro",uri=True)) as db:
@@ -66,9 +69,9 @@ def manage(action,root,data):
         enabled,_,_=settings(raw)
         if not enabled:raise ValueError("explicit inference.enabled opt-in required")
         parse_binding(raw.get("binding"))
-        from .toolsets import checked_toolsets
+        from .toolsets import effective_toolsets
         from ruamel.yaml import YAML
-        checked_toolsets(raw,YAML(typ="safe",pure=True).load((home/"config.yaml").read_text(encoding="utf-8-sig")) or {})
+        effective_toolsets(raw,YAML(typ="safe",pure=True).load((home/"config.yaml").read_text(encoding="utf-8-sig")) or {})
     data.mkdir(parents=True,exist_ok=True)
     with closing(sqlite3.connect(data/"runtime-lock.db",timeout=10,isolation_level=None)) as lock:
         lock.execute("BEGIN IMMEDIATE")

@@ -65,7 +65,11 @@ conversation. No manual chat-ID entry is required for this path.
 To pause, say “Stop proactive conversations.” To move to another channel,
 stop in the old chat and ask the Agent in the new private chat to rebind.
 You can also explicitly approve optional response-preparation plugins,
-such as a sticker toolset, in natural language.
+such as a sticker toolset, narrow web search, or a named MCP service, in natural language.
+Optional bounded pacing autonomy lets Initiative adapt future contact frequency
+without changing its security permissions. Operators may also configure a
+trusted external Python gate for availability checks, bounded deferrals,
+and short environmental context; Agents cannot configure the gate.
 
 **Nothing runs automatically on installation.** Enabling Inference Mode
 may consume model quota. Delivery remains off unless explicitly enabled.

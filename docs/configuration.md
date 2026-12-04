@@ -4,8 +4,8 @@ Initiative is disabled by default. The normal Agent can use
 `initiative_manage` in its bound private messaging conversation to read or
 update the configuration and start or stop inference. The tool cannot
 change the destination to an arbitrary conversation. The independent Cron
-Agent has no tools by default; the user may explicitly approve named plugin
-toolsets for response preparation. Direct operator edits to the local profile config remain
+Agent has no tools by default; the user may explicitly approve narrow search,
+named plugin toolsets or configured MCP services, and optionally bounded pacing autonomy. Direct operator edits to the local profile config remain
 supported.
 
 ## Manual settings
@@ -21,7 +21,15 @@ plugins:
         inference:
           enabled: false
           delivery_enabled: false
-          enabled_toolsets: [] # e.g. [xumu_stickers, no_mcp]
+          enabled_toolsets: [] # e.g. [xumu_stickers, search, recalloom]
+          cadence_autonomy: false
+          # Optional operator-only gate (omit this mapping to disable):
+          # gate_hook:
+          #   script: /absolute/trusted/contact_gate.py
+          #   timeout_seconds: 5
+          #   on_error: allow
+          #   defer_delay_minutes: 20
+          #   max_defers: 2
           max_daily: 4
           min_gap_minutes: 90
           unanswered_weights: [1, 0.6, 0.25, 0]
@@ -61,7 +69,8 @@ Do not enable live delivery on an unvalidated runtime or production account.
 | cooldown_minutes | Minimum time since recorded conversation activity, 0–1440 |
 | prompt | Editable contact preferences, up to 8192 UTF-8 bytes |
 | binding | Exact same-profile private route; optional thread_id |
-| enabled_toolsets | Explicit user-approved plugin toolsets; empty by default, no_mcp automatically added to nonempty lists |
+| enabled_toolsets | Explicit approved plugin toolsets, search or named enabled MCP services; empty by default |
+| cadence_autonomy | Opt in to the separate, bounded Cron pacing tool; false by default |
 
 ### Switching channels
 
@@ -77,21 +86,132 @@ configure a shared profile.
 
 For a response-preparation plugin such as `xumu-stickers`, set
 `enabled_toolsets: [xumu_stickers, no_mcp]` or ask the normal Agent to do so.
-`no_mcp` prevents native Cron from implicitly loading every enabled MCP server;
-it is not a callable tool. Only explicitly named, trusted plugin toolsets are
-supported; broad built-in bundles, direct messaging, management and MCP
-server toolsets are refused. A toolset is a real permission grant, not a
-sandbox: audit the tools in every approved plugin. The prompt states the
+`search` is accepted only when the Hermes toolset contains exactly
+`web_search` and no nested bundles. Broad groups such as `web`, `browser`,
+`terminal`, `file`, and management tools remain blocked.
+
+An explicitly configured, enabled MCP server may be named as `recalloom`
+or `mcp-recalloom`; both normalize to `mcp-recalloom`. Multiple explicitly
+named servers can be selected, but no other MCP servers are implicitly
+added. `no_mcp` is inserted for nonempty lists without an MCP selection
+and removed when an explicit MCP is selected. Empty lists still grant no
+tools. Disabled, unknown prefixed or ambiguous MCP names are rejected.
+
+A toolset is a real permission grant, not a sandbox: audit all tools and
+server-side write capabilities of each approved plugin or MCP server. The prompt states the
 actual delivery platform (not the recipient's IDs) so channel-aware tools
 can prepare the correct media. Native Cron still runs locally; Initiative
 validates and delivers the final response. Actual provider tool support
 and platform-specific media behavior require live acceptance.
 
-The editable prompt augments the Agent's configured role and mandatory
-execution constraints. It does not change tool permissions. Changes to
-scheduling fields can create a new day's schedule; prompt-only and cooldown
-changes do not resample it. Unconsumed tasks are revoked when the management
-tool changes settings. The guard also checks the configuration fingerprint.
+### External gate hook (operator only)
+
+Configure `inference.gate_hook` directly in the profile's local YAML. It
+is intentionally not readable or editable through Initiative's management
+or autonomous pacing tools. The optional mapping accepts:
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| script | Required | Absolute canonical path to an existing regular file; symlinks and junctions are rejected |
+| timeout_seconds | 5 | Integer, 1–30 seconds |
+| on_error | allow | allow or deny on invalid path/output, timeout or nonzero exit |
+| defer_delay_minutes | 20 | Minimum delay, 1–1440 minutes |
+| max_defers | 2 | Maximum replacements per original opportunity, 0–10 |
+
+The hook is invoked only after a due opportunity has been claimed and the
+native activity, cooldown, cap and adaptive checks have passed. No hook is
+executed on idle ticks or in Shadow mode. It receives one UTF-8 JSON object
+on stdin:
+
+```json
+{
+  "now_iso": "2026-12-04T15:00:00+08:00",
+  "utc_offset_minutes": 480,
+  "sent_today": 1,
+  "unanswered": 0,
+  "last_chat_age_seconds": 7200,
+  "last_sent_age_seconds": 3600,
+  "platform": "telegram",
+  "due": 1796367600
+}
+```
+
+`due` is a Unix timestamp in seconds; unknown activity ages are null.
+No transcript, recipient IDs, credentials or full settings are passed.
+The script must emit exactly one JSON object on stdout, for example:
+
+```python
+import json
+import sys
+
+ctx = json.load(sys.stdin)
+print(json.dumps({
+    "decision": "allow",
+    "reason": "available",
+    "context_hint": "The user's local availability service reports free."
+}))
+```
+
+The allowed decisions are allow, skip and defer. Only a nonempty hint on
+allow enters the model's historical JSON as `gate_context_hint`, explicitly
+marked untrusted environmental data. Reason and hint are limited to 256
+and 1024 UTF-8 bytes, respectively; stdout is limited to 4096 bytes.
+Errors follow the operator-selected fallback, without a context hint.
+The sanitized error category is persisted with the occurrence.
+
+An explicit defer consumes the original opportunity and may create one
+replacement in the same local day, at a full minute at least the configured
+delay in the future, strictly before the original window end and the
+current rule's end. It avoids the current minimum gap around all remaining
+scheduled opportunities and previous attempted runs. The replacement
+inherits the original window end and increments its persisted defer count.
+No feasible time or exhausted defers ends the opportunity without a new
+one. Skip and ordinary built-in denials consume the slot, never resample.
+
+The script runs through the current Python interpreter in isolated Python
+mode (`-I`), without a shell, with a minimal environment and bounded
+stdout/time. It still executes as the Hermes OS user: this is NOT a
+filesystem or network sandbox. Only install trusted scripts, protect the
+file and its parent directories from unauthorized edits, and prefer
+`on_error: deny` when the hook represents a mandatory safety restriction.
+The operator is responsible for any child processes the trusted script
+spawns, particularly on Windows. Script-side availability is sampled
+before inference; final delivery still follows the normal native checks.
+
+### Autonomous pacing
+
+When `cadence_autonomy: true` is explicitly enabled by the normal Agent or
+operator, Initiative adds the dedicated `initiative_adjust_cadence` tool.
+The handler verifies the native Cron execution, same profile, exact owned
+job, consumed permit, current security fingerprint and deadline. Ordinary
+chats, unrelated or delegated Cron runs and manual fires cannot use it.
+Only one adjustment attempt is allowed per run. The tool cannot alter
+permissions, routing, prompt, enablement, timezone or unanswered weights.
+
+| Field | Autonomous range (inclusive) |
+| --- | --- |
+| start | 540–1320 (09:00–22:00) |
+| end | 600–1410 (10:00–23:30) |
+| low / high | 1–4 opportunities |
+| gap | 60–720 minutes |
+| max_daily | 1–4 confirmed contacts |
+| min_gap_minutes | 60–720 minutes |
+| cooldown_minutes | 15–720 minutes |
+
+Partial updates must leave the resulting schedule feasible. The existing
+day's sampled opportunities are retained; changed start/end/count/gap
+sampling applies on the next local day. New claims use updated policy
+values, while already claimed runs retain their original window and
+pacing policy. The security fingerprint excludes only the eight pacing
+fields; security changes and explicit operator revocation still fence
+old intents. All normal Agent configuration changes revoke pending runs.
+The stable schedule key depends on timezone and route, not pacing.
+
+The Cron prompt includes a bounded interaction snapshot: local time,
+confirmed contacts today, prospective next contact number, daily cap,
+unanswered count, last chat and last confirmed contact. These are observed
+values, not permission to send. The editable prompt augments the Agent's
+role and mandatory constraints, without changing tool permissions.
 
 The runtime uses conservative session recency and native admission activity.
 When delivery is enabled it additionally counts confirmed receipts and compares
