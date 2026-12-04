@@ -24,14 +24,14 @@ def arm_once(links,request,*,clock,register=register_dry_run,activate=None,guard
     if not links.begin_registration(link.run):
         return None
     request=Submission(link.name,request.job,request.due,request.deadline,
-                       request.revision,request.scope,request.context,request.prompt)
+                       request.revision,request.scope,request.context,request.prompt,request.toolsets,request.target_platform)
     # Only a paused, exact local-only job may be adopted.
     monitor=guard(link.run) if guard else None
     native=register(request,now=now,monitor_script=monitor) if monitor else register(request,now=now)
     if monitor and native.get('monitor_script')!=monitor:
         raise RuntimeError('native monitor missing')
     jid=native.get("id")
-    if not jid or native.get("name")!=link.name or native.get("state")!="paused" or native.get("enabled") or native.get("deliver")!="local" or native.get("failure_deliver")!="local" or native.get("attach_to_session") is not False or native.get("wrap_response") is not False or native.get("enabled_toolsets")!=[]:
+    if not jid or native.get("name")!=link.name or native.get("state")!="paused" or native.get("enabled") or native.get("deliver")!="local" or native.get("failure_deliver")!="local" or native.get("attach_to_session") is not False or native.get("wrap_response") is not False or native.get("enabled_toolsets")!=list(request.toolsets):
         raise RuntimeError("unsafe native job")
     if not links.bind_job(link.run,jid):
         raise RuntimeError("native job binding conflict")

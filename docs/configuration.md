@@ -4,7 +4,8 @@ Initiative is disabled by default. The normal Agent can use
 `initiative_manage` in its bound private messaging conversation to read or
 update the configuration and start or stop inference. The tool cannot
 change the destination to an arbitrary conversation. The independent Cron
-Agent has no tools. Direct operator edits to the local profile config remain
+Agent has no tools by default; the user may explicitly approve named plugin
+toolsets for response preparation. Direct operator edits to the local profile config remain
 supported.
 
 ## Manual settings
@@ -20,6 +21,7 @@ plugins:
         inference:
           enabled: false
           delivery_enabled: false
+          enabled_toolsets: [] # e.g. [xumu_stickers, no_mcp]
           max_daily: 4
           min_gap_minutes: 90
           unanswered_weights: [1, 0.6, 0.25, 0]
@@ -59,6 +61,31 @@ Do not enable live delivery on an unvalidated runtime or production account.
 | cooldown_minutes | Minimum time since recorded conversation activity, 0–1440 |
 | prompt | Editable contact preferences, up to 8192 UTF-8 bytes |
 | binding | Exact same-profile private route; optional thread_id |
+| enabled_toolsets | Explicit user-approved plugin toolsets; empty by default, no_mcp automatically added to nonempty lists |
+
+### Switching channels
+
+Stop Initiative in its current bound chat, then ask the Agent in an established
+private chat on the new platform to `rebind`. Rebinding preserves the preferences
+but leaves inference stopped until explicitly started. `unbind` in the current
+bound chat stops and clears the route (stored as `binding: unbound`). Old pending
+intents are revoked. Already-started network sends cannot be recalled. This
+assumes a single user owns the Hermes profile; do not allow untrusted users to
+configure a shared profile.
+
+### Optional tools
+
+For a response-preparation plugin such as `xumu-stickers`, set
+`enabled_toolsets: [xumu_stickers, no_mcp]` or ask the normal Agent to do so.
+`no_mcp` prevents native Cron from implicitly loading every enabled MCP server;
+it is not a callable tool. Only explicitly named, trusted plugin toolsets are
+supported; broad built-in bundles, direct messaging, management and MCP
+server toolsets are refused. A toolset is a real permission grant, not a
+sandbox: audit the tools in every approved plugin. The prompt states the
+actual delivery platform (not the recipient's IDs) so channel-aware tools
+can prepare the correct media. Native Cron still runs locally; Initiative
+validates and delivers the final response. Actual provider tool support
+and platform-specific media behavior require live acceptance.
 
 The editable prompt augments the Agent's configured role and mandatory
 execution constraints. It does not change tool permissions. Changes to

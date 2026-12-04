@@ -76,3 +76,19 @@ class GuardTests(unittest.TestCase):
         cfg["plugins"]["entries"]["initiative"]["settings"]["inference"]["cooldown_minutes"]=60
         path.write_text(json.dumps(cfg),encoding="utf8")
         self.assertEqual(self.check(Activity("rev",last_chat=self.now-timedelta(minutes=30))),"busy_or_cooldown")
+
+    def test_toolset_tamper_denied(self):
+        path=self.home/"config.yaml"
+        cfg=json.loads(path.read_text(encoding="utf8"))
+        raw=cfg["plugins"]["entries"]["initiative"]["settings"]["inference"]
+        raw["enabled_toolsets"]=["xumu_stickers","no_mcp"]
+        path.write_text(json.dumps(cfg),encoding="utf8")
+        link=Links(self.store.path).get(self.run)
+        native=dict(id="native",name=link.name,monitor_script="initiative-guard-"+self.run+".py",
+                    deliver="local",failure_deliver="local",attach_to_session=False,wrap_response=False,enabled_toolsets=["xumu_stickers"])
+        def check():
+            return permit(self.home,"test",self.run,clock=lambda:self.now,
+                          activity_reader=lambda *a:Activity("rev"),job_reader=lambda _:native)
+        self.assertEqual(check(),"native_identity")
+        native["enabled_toolsets"]=["xumu_stickers","no_mcp"]
+        self.assertEqual(check(),"allowed")

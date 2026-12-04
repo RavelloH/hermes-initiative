@@ -62,7 +62,10 @@ conversation. No manual chat-ID entry is required for this path.
 > “Enable Initiative with actual proactive messages in this chat. Start with
 > two opportunities a day, between noon and 10 PM.”
 
-To pause, say “Stop proactive conversations.”
+To pause, say “Stop proactive conversations.” To move to another channel,
+stop in the old chat and ask the Agent in the new private chat to rebind.
+You can also explicitly approve optional response-preparation plugins,
+such as a sticker toolset, in natural language.
 
 **Nothing runs automatically on installation.** Enabling Inference Mode
 may consume model quota. Delivery remains off unless explicitly enabled.

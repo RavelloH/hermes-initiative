@@ -15,11 +15,18 @@ def register_dry_run(request, *, now=None, monitor_script=None):
     matches=[job for job in list_jobs(include_disabled=True) if job.get("name")==request.name]
     if matches:
         raise ValueError("duplicate native job name; reconcile, do not blindly resubmit")
-    prompt=(CONTACT_INSTRUCTIONS
+    tool_note=""
+    if request.toolsets:
+        tool_note=("Optional approved toolsets: "+json.dumps(request.toolsets)+". "
+                   "Use only available approved tools for preparing the response; never send directly, modify settings or reset statistics. "
+                   "The eventual delivery platform is "+json.dumps(request.target_platform)+". "
+                   "If a response-preparation tool accepts a channel or platform argument, explicitly use that platform; the Cron session itself is not the destination. "
+                   "Do not supply recipient IDs or attempt to route delivery.\n")
+    prompt=(CONTACT_INSTRUCTIONS+tool_note
             +"User-approved contact preferences:\n"+(request.prompt or "Use natural, context-aware judgment.")+"\nHistorical data:\n"
             +json.dumps({"history":request.context},ensure_ascii=False))
     return create_job(prompt=prompt,schedule=datetime.fromtimestamp(request.deadline,timezone.utc).isoformat(),
                       name=request.name,repeat=1,deliver="local",failure_deliver="local",
-                      enabled_toolsets=[],attach_to_session=False,catch_up=False,
+                      enabled_toolsets=list(request.toolsets),attach_to_session=False,catch_up=False,
                       wrap_response=False,paused=True,monitor_script=monitor_script,
                       interpreter=__import__('sys').executable if monitor_script else None)

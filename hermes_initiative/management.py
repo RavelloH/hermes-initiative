@@ -12,7 +12,7 @@ from .core import Policy
 from datetime import timedelta
 import hashlib,json
 
-EDITABLE={"enabled","utc_offset_minutes","start","end","low","high","gap","prompt","cooldown_minutes","delivery_enabled","max_daily","min_gap_minutes","unanswered_weights"}
+EDITABLE={"enabled","utc_offset_minutes","start","end","low","high","gap","prompt","cooldown_minutes","delivery_enabled","max_daily","min_gap_minutes","unanswered_weights","enabled_toolsets"}
 
 def policy(raw):
     minutes=raw.get("cooldown_minutes",15)
@@ -54,18 +54,29 @@ def apply(ctx,root,data,action,changes=None,*,resolve=binding_for_turn):
     with closing(sqlite3.connect(data/"config-lock.db",timeout=5,isolation_level=None)) as lock:
         lock.execute("BEGIN IMMEDIATE")
         raw=config(home)
-        if raw.get("binding") is not None and parse_binding(raw["binding"])!=b:
-            raise PermissionError("Initiative is bound to another private conversation")
+        previous=parse_binding(raw["binding"]) if raw.get("binding") is not None else None
+        if previous is not None and previous!=b:
+            if action!="rebind" or raw.get("enabled",False) is not False:
+                raise PermissionError("Initiative is bound to another private conversation; stop it there first")
+        if action=="rebind" and raw.get("enabled") is True:
+            raise PermissionError("Stop Initiative before rebinding")
         if action=="get-config":
-            return {"ok":True,"config":{k:v for k,v in raw.items() if k in EDITABLE},"bound":bool(raw.get("binding"))}
-        if action not in ("configure","start","stop"):raise ValueError("unknown action")
+            return {"ok":True,"config":{k:v for k,v in raw.items() if k in EDITABLE},"bound":bool(raw.get("binding")),"bound_platform":previous.source if previous else None}
+        if action not in ("configure","start","stop","rebind","unbind"):raise ValueError("unknown action")
         if changes is None:changes={}
         if not isinstance(changes,dict) or set(changes)-EDITABLE:
             raise ValueError("Only Initiative scheduling and prompt settings are editable")
         if action!="configure" and changes:raise ValueError("Use configure for policy edits")
         proposed={**raw,**changes,"binding":asdict(b)}
         if action=="start":proposed["enabled"]=True
-        if action=="stop":proposed["enabled"]=False
+        if action in ("stop","rebind","unbind"):proposed["enabled"]=False
+        if action=="unbind":proposed["binding"]=None
+        # Never silently widen MCP tools, even if no_mcp was omitted.
+        from .toolsets import checked_toolsets
+        if "enabled_toolsets" in proposed and action in ("configure","start"):
+            from ruamel.yaml import YAML
+            cfg=YAML(typ="safe",pure=True).load((home/"config.yaml").read_text(encoding="utf-8-sig")) or {}
+            proposed["enabled_toolsets"]=checked_toolsets(proposed,cfg)
         settings(proposed)
         policy(proposed)
         if proposed.get("enabled"):
@@ -75,7 +86,17 @@ def apply(ctx,root,data,action,changes=None,*,resolve=binding_for_turn):
         with closing(sqlite3.connect(data/'runtime-lock.db',timeout=10,isolation_level=None)) as runtime_lock:
             runtime_lock.execute('BEGIN IMMEDIATE')
             if config(home)!=raw:raise RuntimeError('Configuration changed; reload before editing')
-            ctx.set_config('inference',proposed)
+            if action=='rebind' and previous is not None and previous!=b:
+                # Replace the whole route, including any former topic/thread.
+                # The old route is already stopped; a failed write leaves it unbound.
+                ctx.set_config('inference.binding','unbound')
+                if config(home).get('binding') is not None:raise RuntimeError('Old binding not cleared')
+                from .revocation import revoke_pending
+                revoke_pending(home,data.name)
+            # Native config merge preserves old mappings for YAML null.
+            # An explicit scalar replaces the route and retains no IDs.
+            stored={**proposed,"binding":"unbound"} if proposed.get("binding") is None else proposed
+            ctx.set_config('inference',stored)
             if config(home)!=proposed:raise RuntimeError('Configuration write not verified')
             if proposed!=raw:
                 from .revocation import revoke_pending
@@ -85,4 +106,5 @@ def apply(ctx,root,data,action,changes=None,*,resolve=binding_for_turn):
         else:
             result=manage("inference-remove",root,data)
         return {**result,"config":{k:v for k,v in proposed.items() if k in EDITABLE},
+                "bound":bool(proposed.get("binding")),"bound_platform":b.source if proposed.get("binding") else None,
                 "delivery":"experimental opt-in configured" if proposed.get("delivery_enabled") and proposed.get("enabled") else "local inference only"}

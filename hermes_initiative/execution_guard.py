@@ -43,9 +43,11 @@ def permit(home,namespace,run,*,clock=None,activity_reader=read_activity,job_rea
             from .runtime import job_key
             _,tz,rule=settings(raw)
             if job_key(tz,rule,binding)!=job:return "configuration_changed"
+        from .toolsets import checked_toolsets
+        expected_toolsets=checked_toolsets(raw,cfg)
         if job_reader is not None:
             native=job_reader(jid) if jid else None
-            if not native or native.get("id")!=jid or native.get("name")!=name or native.get("monitor_script")!="initiative-guard-"+run+".py" or native.get("deliver")!="local" or native.get("failure_deliver")!="local" or native.get("attach_to_session") is not False or native.get("wrap_response") is not False or native.get("enabled_toolsets")!=[]:
+            if not native or native.get("id")!=jid or native.get("name")!=name or native.get("monitor_script")!="initiative-guard-"+run+".py" or native.get("deliver")!="local" or native.get("failure_deliver")!="local" or native.get("attach_to_session") is not False or native.get("wrap_response") is not False or native.get("enabled_toolsets")!=expected_toolsets:
                 return "native_identity"
         if scope!=binding.scope or phase not in ("submitting","observed") or not jid or status!="claimed":
             return "identity"

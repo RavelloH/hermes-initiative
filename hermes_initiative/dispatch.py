@@ -16,8 +16,10 @@ class Submission:
     scope: str
     context: tuple
     prompt: str = ''
+    toolsets: tuple = ()
+    target_platform: str = ''
 
-def dispatch(store,job,now,activity,policy,rng,scope,read_messages,submit,*,grace=3600,run_timeout=None,prompt=''):
+def dispatch(store,job,now,activity,policy,rng,scope,read_messages,submit,*,grace=3600,run_timeout=None,prompt='',toolsets=(),target_platform=''):
     # This entrypoint is intended to run in a Hermes no_agent task.
     try:
         gate=store.gate(job,now,activity,policy,rng,grace=grace,run_timeout=run_timeout)
@@ -30,7 +32,7 @@ def dispatch(store,job,now,activity,policy,rng,scope,read_messages,submit,*,grac
     try:
         context=tuple(project(read_messages(),scope))
         name="initiative-"+hashlib.sha256(json.dumps([scope,job,claim["due"]],ensure_ascii=True).encode()).hexdigest()[:32]
-        request=Submission(name,job,claim["due"],claim["deadline"],claim["revision"],scope,context,prompt)
+        request=Submission(name,job,claim["due"],claim["deadline"],claim["revision"],scope,context,prompt,tuple(toolsets),target_platform)
     except Exception:
         store.finish(job,claim["due"],"failed")
         return {"status":"context_failed","wakeAgent":False}

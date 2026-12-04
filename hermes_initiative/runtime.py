@@ -17,7 +17,9 @@ def config(home):
     plugins=p.get("plugins",{})
     if "initiative" not in plugins.get("enabled",[]) or "initiative" in plugins.get("disabled",[]):
         return {}
-    return plugins.get("entries",{}).get("initiative",{}).get("settings",{}).get("inference",{})
+    raw=plugins.get("entries",{}).get("initiative",{}).get("settings",{}).get("inference",{})
+    if isinstance(raw,dict) and raw.get("binding")=="unbound":return {**raw,"binding":None}
+    return raw
 
 def job_key(tz,rule,binding):
     return "inference-"+hashlib.sha256(repr((tz,rule,binding)).encode()).hexdigest()[:24]
@@ -80,6 +82,9 @@ def _tick(home,namespace,*,clock=None,rng=None):
     if not any(0<=now.timestamp()-x<60 for x in plan):return {"status":"not_due"}
     from .compat import require_inference
     require_inference(bool(raw.get("delivery_enabled")))
+    from .toolsets import checked_toolsets
+    from ruamel.yaml import YAML
+    toolsets=checked_toolsets(raw,YAML(typ="safe",pure=True).load((home/"config.yaml").read_text(encoding="utf-8-sig")) or {})
     # Prevent another job configuration from overlapping an in-flight claim.
     with store.tx() as db:
         if db.execute("SELECT 1 FROM occurrences WHERE status='claimed' LIMIT 1").fetchone():
@@ -111,4 +116,4 @@ def _tick(home,namespace,*,clock=None,rng=None):
             return install_monitor(home,namespace,run,expected_config=fingerprint(raw))
         a=arm_once(links,request,clock=clock,guard=guard)
         if a is None:raise RuntimeError("not armed")
-    return dispatch(store,key,now,activity,policy(raw),rng,binding.scope,read_messages,submit,grace=59,run_timeout=300,prompt=raw.get("prompt",""))
+    return dispatch(store,key,now,activity,policy(raw),rng,binding.scope,read_messages,submit,grace=59,run_timeout=300,prompt=raw.get("prompt",""),toolsets=toolsets,target_platform=binding.source)

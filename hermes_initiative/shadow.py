@@ -10,7 +10,7 @@ def setup_cli(parser):
     parser.add_argument("action",nargs="?",default="status",choices=["status","preview","tick","shadow-install","shadow-remove","inference-status","inference-install","inference-remove","inference-prune","doctor"])
 
 def settings(raw):
-    if not isinstance(raw,dict) or set(raw)-{"enabled","utc_offset_minutes","start","end","low","high","gap","binding","prompt","cooldown_minutes","delivery_enabled","max_daily","min_gap_minutes","unanswered_weights"}:
+    if not isinstance(raw,dict) or set(raw)-{"enabled","utc_offset_minutes","start","end","low","high","gap","binding","prompt","cooldown_minutes","delivery_enabled","max_daily","min_gap_minutes","unanswered_weights","enabled_toolsets"}:
         raise ValueError("invalid shadow settings")
     enabled=raw.get("enabled",False)
     offset=raw.get("utc_offset_minutes",480)
@@ -20,7 +20,9 @@ def settings(raw):
     if "prompt" in raw and (not isinstance(raw["prompt"],str) or len(raw["prompt"].encode("utf8"))>8192):raise ValueError("invalid prompt (max 8192 bytes)")
     if "cooldown_minutes" in raw and (type(raw["cooldown_minutes"]) is not int or not 0<=raw["cooldown_minutes"]<=1440):raise ValueError("invalid cooldown")
     if type(raw.get("delivery_enabled",False)) is not bool:raise ValueError("invalid delivery opt-in")
-    if "binding" in raw:
+    from .toolsets import selected_toolsets
+    selected_toolsets(raw)
+    if raw.get("binding") is not None:
         from .native_activity import parse_binding
         parse_binding(raw["binding"])
     return enabled,timezone(timedelta(minutes=offset)),Daily(**vals)
@@ -37,7 +39,7 @@ class Shadow:
         now=self.clock().astimezone(tz)
         # Separate database from any future live jobs.
         path=self.root/"shadow.db"
-        result={"ok":True,"mode":"shadow","enabled":enabled,"model_calls":0,"platform_sends":0,"activity":"not_evaluated","activity_source":"bound_session" if "binding" in raw else "synthetic"}
+        result={"ok":True,"mode":"shadow","enabled":enabled,"model_calls":0,"platform_sends":0,"activity":"not_evaluated","activity_source":"bound_session" if raw.get("binding") is not None else "synthetic"}
         if action=="status":
             if path.is_file():
                 with closing(sqlite3.connect(path.resolve().as_uri()+"?mode=ro",uri=True)) as db:
@@ -62,7 +64,7 @@ class Shadow:
         # Config revision prevents using stale daily rules. Never use this DB for live execution.
         import hashlib
         from .native_activity import parse_binding,read_activity
-        binding=parse_binding(raw["binding"]) if "binding" in raw else None
+        binding=parse_binding(raw["binding"]) if raw.get("binding") is not None else None
         key="shadow-"+hashlib.sha256(repr((tz,rule,binding)).encode()).hexdigest()[:16]
         plan=store.ensure_day(key,now,rule,random.SystemRandom())
         # Check due time first: no Hermes database reads on idle ticks.
