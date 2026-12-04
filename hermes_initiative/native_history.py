@@ -51,11 +51,30 @@ def read_current_snapshot(home,binding,*,scan_limit=200):
         raise RuntimeError("conversation changed during snapshot")
     return Snapshot(sid,rev,messages)
 
-def visible_text(row):
+# Explicitly recognize metadata emitted by ordinary Gateway chat rows.
+# Unknown metadata fails closed until its provenance is understood.
+CHAT_METADATA=frozenset(("gateway_input_owner","reply_expected","submission_id",
+                         "title_preview","reactions","typed_ask","reasoning_tokens"))
+
+def has_non_chat_metadata(meta):
+    if meta is None:return False
+    if not isinstance(meta,dict):return True
+    return not set(meta)<=CHAT_METADATA
+
+def conversational_row(row):
     from persistence.core.conventions import RowVisibility
-    if row.visibility not in (RowVisibility.ACTIVE,RowVisibility.COMPACTION_ARCHIVED):return False
-    if row.role not in ("user","assistant") or not isinstance(row.content,str) or not row.content.strip():return False
-    if row.tool_calls or row.tool_name or row.tool_call_id or row.compressed_summary or row.display_kind or row.display_metadata:return False
+    return (row.visibility in (RowVisibility.ACTIVE,RowVisibility.COMPACTION_ARCHIVED)
+            and row.role in ("user","assistant")
+            and not (row.tool_calls or row.tool_name or row.tool_call_id or row.compressed_summary
+                     or row.display_kind or has_non_chat_metadata(row.display_metadata)))
+
+def user_contact(row):
+    # A real inbound attachment also counts as a reply, but its payload
+    # must never be projected into the detached Agent's text context.
+    return conversational_row(row) and row.role=="user" and bool(row.platform_message_id)
+
+def visible_text(row):
+    if not conversational_row(row) or not isinstance(row.content,str) or not row.content.strip():return False
     # Hermes normally persists assistant finals without a platform ID.
     # A native stop final in the display view is evidence of a completed model
     # response, not proof of external delivery. Drafts/tool turns are excluded.

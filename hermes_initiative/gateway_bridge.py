@@ -67,14 +67,19 @@ async def process(owner,home,root,*,clock=None):
     with box.tx() as db:
         mirrors=db.execute("SELECT run,revision,receipt FROM outbox WHERE scope=? AND state='delivered'",(binding.scope,)).fetchall()
     for run,rev,receipt in mirrors:
-        sid,_=decode_receipt(receipt)
-        if current_revision(home,binding)[0]!=sid:continue
-        if await route(owner,home,binding,sid) is None:continue
-        with open_persistence(profile_scope(home=home),eager=True) as db:
-            holder=f"pid={os.getpid()}:turn=initiative-{uuid.uuid4().hex}"
-            if db.coordination.try_acquire_turn_lease(session_id=sid,holder=holder,ttl_seconds=120,patience_s=.1):
-                try:sync(box,db,home,binding,run=run,revision=rev,receipt=receipt,lease_holder=holder)
-                finally:db.coordination.release_turn_lease(session_id=sid,holder=holder)
+        try:
+            sid,_=decode_receipt(receipt)
+            if current_revision(home,binding)[0]!=sid:continue
+            if await route(owner,home,binding,sid) is None:continue
+            with open_persistence(profile_scope(home=home),eager=True) as db:
+                holder=f"pid={os.getpid()}:turn=initiative-{uuid.uuid4().hex}"
+                if db.coordination.try_acquire_turn_lease(session_id=sid,holder=holder,ttl_seconds=120,patience_s=.1):
+                    try:sync(box,db,home,binding,run=run,revision=rev,receipt=receipt,lease_holder=holder)
+                    finally:db.coordination.release_turn_lease(session_id=sid,holder=holder)
+        except Exception as exc:
+            # Preserve unresolved receipt and fail closed for new contacts,
+            # but do not prevent recovery of other confirmed deliveries.
+            log.warning("Initiative mirror recovery deferred: %s",type(exc).__name__)
     for run,hash_,scope,rev,deadline,window,status in pending(store):
         now=clock().astimezone(tz)
         if hash_!=fingerprint(raw) or scope!=binding.scope or deadline is None or window is None or now.timestamp()>=min(deadline,window):

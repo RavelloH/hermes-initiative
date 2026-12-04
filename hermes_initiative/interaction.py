@@ -3,7 +3,7 @@ from dataclasses import replace
 from datetime import datetime,timezone
 from pathlib import Path
 from .native_activity import read_activity
-from .native_history import _resolve_exact,current_revision
+from .native_history import _resolve_exact,current_revision,user_contact
 from .outbox import Outbox
 
 def contact_counts(sent,last_user,now):
@@ -23,11 +23,10 @@ def activity(home,binding,root,now):
     if not sent:return replace(base,waiting=bool(unresolved))
     from persistence_assembly import open_persistence_reader
     from persistence.conversation.messages import TranscriptRead,TranscriptView
-    from persistence.core.conventions import RowVisibility
     with open_persistence_reader(Path(home).resolve()) as store:
         sid=_resolve_exact(store,binding)
         rows=store.messages.read_transcript(sid,TranscriptRead(view=TranscriptView.DISPLAY,limit=500,latest=True))
-        last_user=max((r.timestamp for r in rows if r.role=="user" and r.platform_message_id and not r.display_kind and not r.display_metadata and r.visibility in (RowVisibility.ACTIVE,RowVisibility.COMPACTION_ARCHIVED)),default=0)
+        last_user=max((r.timestamp for r in rows if user_contact(r)),default=0)
     if current_revision(home,binding)!=(sid,base.revision):raise RuntimeError("activity changed")
     last_sent,count,unanswered=contact_counts(sent,last_user,now)
     return replace(base,last_sent=last_sent,sent_today=count,unanswered=unanswered,waiting=bool(unresolved))

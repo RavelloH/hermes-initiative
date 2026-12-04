@@ -11,6 +11,7 @@ from .native_response import RenderOutcome
 def mirror_confirmed(store,home,binding,*,session_id,revision,run,outcome,lease_holder):
     from persistence.conversation.messages import NewMessage,TranscriptRead,TranscriptView
     from persistence.core.conventions import RowVisibility
+    from persistence.core.identity import SessionId
     if not isinstance(outcome,RenderOutcome) or outcome.status!="confirmed" or not outcome.ids:
         return "unconfirmed"
     if not outcome.text.strip():
@@ -32,6 +33,6 @@ def mirror_confirmed(store,home,binding,*,session_id,revision,run,outcome,lease_
                 return "already_mirrored"
         return "identity_conflict"
     if current_revision(home,binding)!=(session_id,revision):return "history_changed"
-    store.messages.append(session_id,NewMessage("assistant",outcome.text,platform_message_id=mid,message_uid=uid),
+    store.messages.append(SessionId(session_id),NewMessage("assistant",outcome.text,platform_message_id=mid,message_uid=uid),
                           turn_lease_holder=lease_holder)
     return "mirrored"

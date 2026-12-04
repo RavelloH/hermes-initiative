@@ -76,6 +76,17 @@ and relay/non-native adapters. A stop fences unclaimed delivery intents; a
 network send already started cannot be recalled. Unknown delivery is not replayed
 by Initiative. The per-call text path avoids Gateway retry/ledger recovery;
 platform SDK and media retry behavior still needs real-platform acceptance.
+Normal Gateway chat metadata is recognized; unknown metadata is excluded.
+Real inbound media replies reset the unanswered counter, without passing
+attachment payloads into the text-only context. Mirror recovery isolates
+individual corrupt receipts; unresolved receipts still block new contacts.
+Confirmed visible text is mirrored, not attachment payloads.
+The native protective monitor exits nonzero to prevent inference on a
+stale or denied permit. Hermes currently logs this as a local monitor
+failure; this is intentional fail-closed behavior, not a delivery failure.
+Delivery can wait for the next Gateway housekeeping tick (up to roughly
+60 seconds). A candidate that exceeds its execution deadline or active
+window is discarded.
 
 Shadow uses the same scheduling fields, optionally a binding; otherwise
 it simulates activity. It never performs inference.

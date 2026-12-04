@@ -35,3 +35,41 @@ class InteractionTests(unittest.TestCase):
         self.assertEqual((p.cap,p.min_gap,p.weights),(2,timedelta(minutes=30),(1,.5,0)))
         for invalid in ({"max_daily":0},{"min_gap_minutes":-1},{"unanswered_weights":[1,1]},{"unanswered_weights":[1,True,0]}):
             with self.assertRaises(ValueError):policy(invalid)
+
+    def test_gateway_reply_resets_unanswered(self):
+        from unittest.mock import patch,MagicMock
+        from types import SimpleNamespace as NS
+        from hermes_initiative.interaction import activity
+        from hermes_initiative.core import Activity
+        from hermes_initiative.native_history import Binding
+        try:
+            from persistence.core.conventions import RowVisibility
+        except ImportError:
+            self.skipTest("Hermes persistence unavailable")
+        with TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            binding=Binding("telegram","fixture","fixture","fixture")
+            box=Outbox(root/"outbox.db")
+            box.prepare("run",binding.scope,"rev","hello",9999999999)
+            box.begin_send("run",binding.scope,"rev",1)
+            box.confirm("run","receipt")
+            box.mark_mirrored("run","receipt")
+            with box.tx() as db:
+                stamp=db.execute("SELECT confirmed_at FROM outbox").fetchone()[0]
+            def row(meta,ts,content="reply"):
+                return NS(role="user",platform_message_id="u1",timestamp=ts,content=content,
+                          visibility=RowVisibility.ACTIVE,tool_calls=None,tool_name=None,tool_call_id=None,
+                          compressed_summary=False,display_kind=None,display_metadata=meta)
+            store=MagicMock()
+            store.messages.read_transcript.return_value=[
+                row({"gateway_input_owner":"fixture","reply_expected":True},stamp-1),
+                row({"model_only":True},stamp+10)]
+            reader=MagicMock()
+            reader.__enter__.return_value=store
+            now=datetime.fromtimestamp(stamp+20,timezone.utc)
+            with patch("persistence_assembly.open_persistence_reader",return_value=reader),patch("hermes_initiative.interaction._resolve_exact",return_value="sid"),patch("hermes_initiative.interaction.current_revision",return_value=("sid","rev")),patch("hermes_initiative.interaction.read_activity",return_value=Activity("rev")):
+                self.assertEqual(activity(root,binding,root,now).unanswered,1)
+                store.messages.read_transcript.return_value.append(row({"gateway_input_owner":"fixture","reply_expected":True},stamp+1))
+                self.assertEqual(activity(root,binding,root,now).unanswered,0)
+                store.messages.read_transcript.return_value[-1]=row({"gateway_input_owner":"fixture","typed_ask":True},stamp+2,[{"type":"image_url"}])
+                self.assertEqual(activity(root,binding,root,now).unanswered,0)
