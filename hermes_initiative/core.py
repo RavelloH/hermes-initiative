@@ -1,0 +1,153 @@
+from dataclasses import dataclass
+from .decision import silent_response
+from datetime import datetime, timedelta, timezone
+from contextlib import contextmanager
+import random
+import sqlite3
+
+@dataclass(frozen=True)
+class Daily:
+    start: int = 540
+    end: int = 1410
+    low: int = 2
+    high: int = 4
+    gap: int = 90
+
+    def __post_init__(self):
+        if not (0 <= self.start < self.end <= 1440 and
+                1 <= self.low <= self.high and self.gap >= 1 and
+                self.end-self.start >= 1+(self.high-1)*self.gap):
+            raise ValueError("infeasible daily schedule")
+
+    def sample(self, rng):
+        n = rng.randint(self.low, self.high)
+        slots = sorted(rng.sample(range(self.start,self.end-(n-1)*(self.gap-1)),n))
+        return [x+i*(self.gap-1) for i,x in enumerate(slots)]
+
+@dataclass(frozen=True)
+class Message:
+    role: str
+    text: str
+    scope: str
+    visible: bool = False
+    kind: str = "chat"
+
+def project(messages, scope, max_messages=40, max_bytes=8192):
+    # Strict allowlist; adapter must verify actual visibility and scope.
+    if not scope or max_messages<1 or max_bytes<1:
+        raise ValueError("invalid bounds")
+    result=[]
+    remaining=max_bytes
+    for m in reversed(messages):
+        if m.scope != scope or not m.visible or m.kind not in ("chat","delivered_proactive") or m.role not in ("user","assistant") or not m.text.strip():
+            continue
+        text=m.text.encode("utf-8")[-remaining:].decode("utf-8",errors="ignore")
+        if not text:
+            break
+        result.append({"role":m.role,"text":text})
+        remaining-=len(text.encode("utf-8"))
+        if len(result)>=max_messages or remaining<=0:
+            break
+    return list(reversed(result))
+
+@dataclass(frozen=True)
+class Activity:
+    revision: str
+    last_chat: datetime | None = None
+    last_sent: datetime | None = None
+    busy: bool = False
+    waiting: bool = False
+    unanswered: int = 0
+    sent_today: int = 0
+
+@dataclass(frozen=True)
+class Policy:
+    cooldown: timedelta = timedelta(minutes=15)
+    min_gap: timedelta = timedelta(minutes=90)
+    skip_busy: bool = True
+    cap: int = 4
+    weights: tuple = (1,.6,.25,0)
+
+    def __post_init__(self):
+        if self.cap < 1 or self.cooldown < timedelta(0) or self.min_gap < timedelta(0) or len(self.weights)<2 or any(not 0<=w<=1 for w in self.weights) or self.weights[-1]!=0:
+            raise ValueError('invalid policy')
+
+    def blocked(self,a,now):
+        if not a.revision or a.unanswered<0 or a.sent_today<0: return 'invalid_activity'
+        if a.waiting or (a.busy and self.skip_busy): return "busy"
+        if a.sent_today>=self.cap: return "cap"
+        if a.unanswered>=len(self.weights)-1: return "unanswered"
+        if a.last_chat and now-a.last_chat<self.cooldown: return "cooldown"
+        if a.last_sent and now-a.last_sent<self.min_gap: return "min_gap"
+        return None
+
+class Store:
+    def __init__(self,path):
+        self.path=str(path)
+        with self.tx() as db:
+            db.execute("CREATE TABLE IF NOT EXISTS plans(job TEXT, day TEXT, PRIMARY KEY(job,day))")
+            db.execute("CREATE TABLE IF NOT EXISTS occurrences(job TEXT,due INTEGER,status TEXT DEFAULT 'scheduled',reason TEXT,PRIMARY KEY(job,due))")
+            columns={r[1] for r in db.execute('PRAGMA table_info(occurrences)')}
+            if 'window_end' not in columns:
+                db.execute('ALTER TABLE occurrences ADD COLUMN window_end INTEGER')
+            if 'deadline' not in columns:
+                db.execute('ALTER TABLE occurrences ADD COLUMN deadline INTEGER')
+            # Legacy plans have no window metadata; fail closed, never replay.
+            db.execute("UPDATE occurrences SET status='skipped',reason='legacy_window_unknown' WHERE window_end IS NULL AND status='scheduled'")
+
+    @contextmanager
+    def tx(self):
+        db=sqlite3.connect(self.path,timeout=10,isolation_level=None)
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            yield db
+            db.commit()
+        except BaseException:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+
+    def ensure_day(self,job,day,rule,rng):
+        # Fixed offset only for prototype.
+        if not isinstance(day.tzinfo,timezone): raise ValueError('fixed offset timezone required in prototype')
+        base=day.replace(hour=0,minute=0,second=0,microsecond=0)
+        with self.tx() as db:
+            if db.execute("INSERT OR IGNORE INTO plans VALUES (?,?)",(job,base.date().isoformat())).rowcount:
+                for minute in rule.sample(rng):
+                    db.execute('INSERT INTO occurrences(job,due,window_end) VALUES (?,?,?)',(job,int((base+timedelta(minutes=minute)).timestamp()),int((base+timedelta(minutes=rule.end)).timestamp())))
+            return [r[0] for r in db.execute("SELECT due FROM occurrences WHERE job=? AND due>=? AND due<? ORDER BY due",(job,int(base.timestamp()),int((base+timedelta(days=1)).timestamp())))]
+
+    def gate(self,job,now,a,policy,rng,grace=3600,run_timeout=None):
+        if now.tzinfo is None or grace<0 or (run_timeout is not None and (type(run_timeout) is not int or run_timeout<1)): raise ValueError('invalid time or grace')
+        stamp=int(now.timestamp())
+        with self.tx() as db:
+            db.execute("UPDATE occurrences SET status='skipped',reason='expired' WHERE job=? AND status='scheduled' AND (due<? OR window_end<=?)",(job,stamp-grace,stamp))
+            db.execute("UPDATE occurrences SET status='unknown',reason='claim_expired' WHERE job=? AND status='claimed' AND deadline<?",(job,stamp))
+            if db.execute("SELECT 1 FROM occurrences WHERE job=? AND status='claimed' LIMIT 1",(job,)).fetchone(): return {'wakeAgent':False,'reason':'inflight'}
+            row=db.execute("SELECT due,window_end FROM occurrences WHERE job=? AND status='scheduled' AND due<=? ORDER BY due LIMIT 1",(job,stamp)).fetchone()
+            if not row: return {'wakeAgent':False,'reason':'not_due'}
+            due,end=row
+            reason=policy.blocked(a,now)
+            if reason: return {"wakeAgent":False,"reason":reason}
+            if rng.random()>=policy.weights[a.unanswered]:
+                db.execute("UPDATE occurrences SET status='skipped',reason='adaptive' WHERE job=? AND due=?",(job,due))
+                return {"wakeAgent":False,"reason":"adaptive"}
+            # Launch window is independent of inference duration. Live delivery must
+            # separately enforce its own activity-window and freshness constraints.
+            deadline=min(due+grace,end-1) if run_timeout is None else stamp+run_timeout
+            db.execute("UPDATE occurrences SET status='claimed',deadline=? WHERE job=? AND due=?",(deadline,job,due))
+            return {'wakeAgent':True,'context':{'job':job,'due':due,'revision':a.revision,'deadline':deadline}}
+
+    def finish(self,job,due,status):
+        if status not in ("silent","stale","delivered","unknown","failed","generated"):
+            raise ValueError("invalid status")
+        with self.tx() as db:
+            if db.execute("UPDATE occurrences SET status=? WHERE job=? AND due=? AND status='claimed'",(status,job,due)).rowcount!=1:
+                raise ValueError("not claimed")
+
+def delivery_decision(snapshot,latest,content,now,policy,deadline=None):
+    if deadline is not None and now.timestamp()>deadline: return 'stale'
+    if silent_response(content): return "silent"
+    if snapshot.revision!=latest.revision or policy.blocked(latest,now): return "stale"
+    return "ready"

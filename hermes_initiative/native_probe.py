@@ -1,0 +1,25 @@
+"""Native Hermes boundary for isolated smoke tests only.
+
+No external delivery, credentials, or gateway activation. A production
+adapter must enforce deadlines, permissions and verified delivery.
+"""
+from datetime import datetime, timezone
+import json
+from .decision import CONTACT_INSTRUCTIONS
+
+def register_dry_run(request, *, now=None, monitor_script=None):
+    from cron.jobs import create_job, list_jobs
+    now=now or datetime.now(timezone.utc)
+    if now.tzinfo is None or now.timestamp()>=request.deadline:
+        raise ValueError("expired submission")
+    matches=[job for job in list_jobs(include_disabled=True) if job.get("name")==request.name]
+    if matches:
+        raise ValueError("duplicate native job name; reconcile, do not blindly resubmit")
+    prompt=(CONTACT_INSTRUCTIONS
+            +"User-approved contact preferences:\n"+(request.prompt or "Use natural, context-aware judgment.")+"\nHistorical data:\n"
+            +json.dumps({"history":request.context},ensure_ascii=False))
+    return create_job(prompt=prompt,schedule=datetime.fromtimestamp(request.deadline,timezone.utc).isoformat(),
+                      name=request.name,repeat=1,deliver="local",failure_deliver="local",
+                      enabled_toolsets=[],attach_to_session=False,catch_up=False,
+                      wrap_response=False,paused=True,monitor_script=monitor_script,
+                      interpreter=__import__('sys').executable if monitor_script else None)

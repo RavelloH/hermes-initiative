@@ -1,0 +1,16 @@
+__pycache__/
+*.pyc
+*.db*
+.venv/
+
+# Local agent configuration and work records
+AGENTS.md
+.agents/
+.agent/
+
+# Local development experiments and acceptance records
+/docs/design.md
+/docs/release.md
+/native_smoke.py
+/native_*_smoke.py
+/demo.py

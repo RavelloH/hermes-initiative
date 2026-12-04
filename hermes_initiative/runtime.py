@@ -1,0 +1,114 @@
+"""Guarded local-only runtime. Never sends messages. Not installed by default."""
+from pathlib import Path
+from datetime import datetime,timezone
+import random,hashlib,json
+from .shadow import settings
+from .core import Store,Policy
+from .native_activity import parse_binding,read_activity
+from .native_history import read_current_snapshot
+from .native_links import Links
+from .native_results import record_completed,totals
+from .auto_native import arm_once
+from .execution_guard import install_monitor
+
+def config(home):
+    from ruamel.yaml import YAML
+    p=YAML(typ="safe",pure=True).load((Path(home)/"config.yaml").read_text(encoding="utf-8-sig")) or {}
+    plugins=p.get("plugins",{})
+    if "initiative" not in plugins.get("enabled",[]) or "initiative" in plugins.get("disabled",[]):
+        return {}
+    return plugins.get("entries",{}).get("initiative",{}).get("settings",{}).get("inference",{})
+
+def job_key(tz,rule,binding):
+    return "inference-"+hashlib.sha256(repr((tz,rule,binding)).encode()).hexdigest()[:24]
+
+def tick(home,namespace,*,clock=None,rng=None,require_installed=False):
+    from contextlib import closing
+    import sqlite3,re
+    home=Path(home).resolve()
+    if not re.fullmatch(r"[A-Za-z0-9_-]+",namespace):raise ValueError("invalid namespace")
+    root=home/"plugin-data"/namespace
+    if root.resolve().parent!=(home/"plugin-data").resolve():raise ValueError("invalid data directory")
+    if not root.exists() and config(home).get("enabled") is not True:
+        return {"status":"disabled","revoked":0,"paused":0,"unverified":0}
+    root.mkdir(parents=True,exist_ok=True)
+    with closing(sqlite3.connect(root/"runtime-lock.db",timeout=1,isolation_level=None)) as lock:
+        try:
+            lock.execute("BEGIN IMMEDIATE")
+        except sqlite3.OperationalError:
+            return {"status":"dispatcher_unavailable"}
+        try:
+            if require_installed and not (root/'inference-enabled').is_file():
+                return {'status':'not_installed'}
+            return _tick(home,namespace,clock=clock,rng=rng)
+        finally:
+            lock.rollback()
+
+def _tick(home,namespace,*,clock=None,rng=None):
+    raw=config(home)
+    enabled,tz,rule=settings(raw)
+    if not enabled:
+        from .revocation import revoke_pending
+        return {"status":"disabled",**revoke_pending(home,namespace)}
+    binding=parse_binding(raw.get("binding"))
+    from .management import policy,fingerprint
+    clock=clock or (lambda:datetime.now(timezone.utc))
+    rng=rng or random.SystemRandom()
+    now=clock().astimezone(tz)
+    root=home/"plugin-data"/namespace
+    if root.resolve().parent!=(home/"plugin-data").resolve():raise ValueError("invalid data directory")
+    root.mkdir(parents=True,exist_ok=True)
+    store=Store(root/"inference.db")
+    links=Links(store.path)
+    key=job_key(tz,rule,binding)
+    # Never resume old attempts after a restart; only reconcile native evidence.
+    with store.tx() as db:
+        stamp=int(now.timestamp())
+        db.execute("UPDATE occurrences SET status='unknown',reason='claim_expired' WHERE status='claimed' AND deadline<?",(stamp,))
+        db.execute("UPDATE occurrences SET status='skipped',reason='expired' WHERE status='scheduled' AND (due<? OR window_end<=?)",(stamp-59,stamp))
+        runs=db.execute("""SELECT l.run FROM native_links l JOIN occurrences o ON l.job=o.job AND l.due=o.due
+             WHERE l.phase IN ('submitting','observed') AND o.status IN ('claimed','unknown') ORDER BY o.due DESC LIMIT 32""").fetchall()
+    for (run,) in runs:
+        state=links.observe(run)
+        if state=="completed_local":
+            record_completed(links,run,home,finalize_occurrence=True)
+        elif state in ("failed","cancelled"):
+            with store.tx() as db:
+                db.execute("""UPDATE occurrences SET status=?,reason='native_terminal' WHERE status IN ('claimed','unknown')
+                    AND (job,due)=(SELECT job,due FROM native_links WHERE run=?)""",(state,run))
+    plan=store.ensure_day(key,now,rule,rng)
+    if not any(0<=now.timestamp()-x<60 for x in plan):return {"status":"not_due"}
+    from .compat import require_inference
+    require_inference(bool(raw.get("delivery_enabled")))
+    # Prevent another job configuration from overlapping an in-flight claim.
+    with store.tx() as db:
+        if db.execute("SELECT 1 FROM occurrences WHERE status='claimed' LIMIT 1").fetchone():
+            return {"status":"inflight"}
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='execution_permits'").fetchone():
+            if db.execute("""SELECT 1 FROM occurrences o JOIN native_links l ON l.job=o.job AND l.due=o.due
+                  JOIN execution_permits p ON p.run=l.run WHERE o.status='unknown' LIMIT 1""").fetchone():
+                return {"status":"unresolved_inflight"}
+    def read_live_activity():
+        if raw.get("delivery_enabled"):
+            from .interaction import activity as contact_activity
+            return contact_activity(home,binding,root,clock().astimezone(tz))
+        return read_activity(home,binding)
+    try: activity=read_live_activity()
+    except Exception:return {"status":"activity_unavailable"}
+    from .dispatch import dispatch
+    def read_messages():
+        snap=read_current_snapshot(home,binding)
+        if snap.revision!=activity.revision:raise RuntimeError("stale snapshot")
+        return snap.messages
+    def submit(request):
+        # Check live configuration and activity again before arming.
+        if config(home)!=raw or read_live_activity().revision!=activity.revision:
+            raise RuntimeError("stale configuration or activity")
+        def guard(run):
+            if raw.get("delivery_enabled"):
+                from .bridge_intents import reserve_intent
+                reserve_intent(store,run,raw)
+            return install_monitor(home,namespace,run,expected_config=fingerprint(raw))
+        a=arm_once(links,request,clock=clock,guard=guard)
+        if a is None:raise RuntimeError("not armed")
+    return dispatch(store,key,now,activity,policy(raw),rng,binding.scope,read_messages,submit,grace=59,run_timeout=300,prompt=raw.get("prompt",""))
