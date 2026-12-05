@@ -1,8 +1,8 @@
-"""Prototype receipt observation around Hermes' normal response renderer.
+"""Observe receipts from Hermes' native response renderer.
 
-Only called by an explicit owner-side test harness today. Does not discover
-adapters, admit user turns, retry, or append history. Native transport/ledger
-retry policy is NOT replaced by this observer; do not wire to production yet.
+Photon's inherited image batch discards per-image IDs. Route its attachment
+pipeline through this per-call facade, without mutating the shared adapter.
+The durable Initiative outbox owns no-replay recovery for proactive sends.
 """
 from dataclasses import dataclass
 from .decision import silent_response
@@ -38,6 +38,7 @@ class Observer:
     def __init__(self,adapter,*,no_replay=False):
         self.adapter=adapter
         self.no_replay=no_replay
+        self.photon=getattr(getattr(adapter,"platform",None),"value",None)=="photon"
         self.results=[]
         self.text_results=[]
         self.media_results=[]
@@ -62,6 +63,11 @@ class Observer:
         for expected,group in ((int(bool(self.text)),self.text_results),(self.media_expected,self.media_results)):
             if (expected and classify(group,expected).status!='confirmed') or (not expected and group):
                 return RenderOutcome('partial_or_unknown',all_results.ids,self.text,self.expected)
+        # Photon sends one result per actual attachment. Continuation IDs
+        # belonging to a single result cannot stand in for another image.
+        if self.photon and (len(self.media_results)!=self.media_expected or
+                any(classify([r],1).status!="confirmed" for r in self.media_results)):
+            return RenderOutcome('partial_or_unknown',all_results.ids,self.text,self.expected)
         return all_results
     async def _send_final_text(self,event,key,text,metadata,is_ephemeral,ttl,record_delivery):
         if self.no_replay:
@@ -85,9 +91,46 @@ class Observer:
     async def _send_with_retry(self,chat_id,content,reply_to=None,metadata=None,**kwargs):
         # No gateway retry/fallback for an uncertain proactive send.
         return await self.adapter.send(chat_id=chat_id,content=content,reply_to=reply_to,metadata=metadata)
+    async def _send_image_batch(self,event,images,metadata,human_delay,record_delivery):
+        """Photon only: observe each actual send, not a lossy batch summary."""
+        import asyncio
+        from urllib.request import url2pathname
+        from gateway.platforms.base import SendResult
+        for url,alt in images:
+            if human_delay>0:await asyncio.sleep(human_delay)
+            try:
+                # Fence replacement of the live transport before each image.
+                self._final_delivery_adapter(event.source)
+                if url.startswith("file://"):
+                    sender,kwargs=self.adapter.send_image_file,{"image_path":url2pathname(url[7:])}
+                elif self.adapter._is_animation_url(url):
+                    sender,kwargs=self.adapter.send_animation,{"animation_url":url}
+                else:
+                    sender,kwargs=self.adapter.send_image,{"image_url":url}
+                result=await sender(chat_id=event.source.chat_id,**kwargs,caption=alt or None,metadata=metadata)
+            except Exception:
+                result=SendResult(success=False,error="Photon image send outcome uncertain")
+            # No aggregate success, no fallback/retry of an uncertain send.
+            record_delivery(result)
+
+    async def _deliver_media_attachments(self,*args,**kwargs):
+        from gateway.platforms.base import BasePlatformAdapter
+        return await BasePlatformAdapter._deliver_media_attachments(self,*args,**kwargs)
+
     async def _deliver_attachments(self,event,extracted,metadata,*,anything_sent,record_delivery):
-        return await self.adapter._deliver_attachments(event,extracted,metadata,anything_sent=anything_sent,
-                                                        record_delivery=lambda r:self._record(r,record_delivery,self.media_results))
+        record=lambda r:self._record(r,record_delivery,self.media_results)
+        if self.photon:
+            from gateway.platforms.base import BasePlatformAdapter
+            # Both URL images and native MEDIA/local files must dispatch via
+            # the facade. Refuse incompatible overrides rather than bypassing
+            # a platform-specific delivery contract.
+            if (type(self.adapter)._deliver_attachments is not BasePlatformAdapter._deliver_attachments or
+                    type(self.adapter)._deliver_media_attachments is not BasePlatformAdapter._deliver_media_attachments or
+                    type(self.adapter)._send_image_batch is not BasePlatformAdapter._send_image_batch):
+                raise RuntimeError("unsupported Photon attachment delivery override")
+            return await BasePlatformAdapter._deliver_attachments(self,event,extracted,metadata,anything_sent=anything_sent,
+                                                                   record_delivery=record)
+        return await self.adapter._deliver_attachments(event,extracted,metadata,anything_sent=anything_sent,record_delivery=record)
 
 async def render(adapter,binding,body,*,source=None,no_replay=False):
     """Use exact DM source and native response handling; no fake inbound admission."""

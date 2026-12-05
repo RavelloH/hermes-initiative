@@ -248,6 +248,13 @@ Real inbound media replies reset the unanswered counter, without passing
 attachment payloads into the text-only context. Mirror recovery isolates
 individual corrupt receipts; unresolved receipts still block new contacts.
 Confirmed visible text is mirrored, not attachment payloads.
+Photon uses individual native image sends, including URL, GIF and local
+MEDIA/bare-file attachments, instead of the inherited lossy batch result.
+Each attachment must return its own successful, nonempty, unique message
+ID. Text continuations cannot substitute for missing attachment receipts.
+Missing IDs, duplicates, failure or uncertain outcomes leave the durable
+outbox unknown, with no automatic replay. Other platforms retain their
+native batching and receipt behavior.
 The native protective monitor exits nonzero to prevent inference on a
 stale or denied permit. Hermes currently logs this as a local monitor
 failure; this is intentional fail-closed behavior, not a delivery failure.
