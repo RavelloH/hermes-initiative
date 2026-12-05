@@ -55,7 +55,22 @@ class GuardTests(unittest.TestCase):
     def test_busy(self):
         self.assertEqual(self.check(Activity("rev",busy=True)),"busy_or_cooldown")
     def test_expiry(self):
-        self.assertEqual(self.check(now=self.now+timedelta(seconds=121)),"expired")
+        self.assertEqual(self.check(now=self.now+timedelta(seconds=241)),"expired")
+    def test_delayed_start(self):
+        self.assertEqual(self.check(now=self.now+timedelta(seconds=240)),"allowed")
+        self.assertEqual(self.check(now=self.now+timedelta(seconds=240)),"consumed")
+    def test_delayed_start_respects_deadline(self):
+        with self.store.tx() as db:
+            db.execute("UPDATE occurrences SET deadline=?",(self.now.timestamp()+180,))
+        self.assertEqual(self.check(now=self.now+timedelta(seconds=181)),"expired")
+    def test_delayed_start_respects_window(self):
+        with self.store.tx() as db:
+            db.execute("UPDATE occurrences SET window_end=?",(self.now.timestamp()+180,))
+        self.assertEqual(self.check(now=self.now+timedelta(seconds=180)),"expired")
+    def test_delayed_start_rechecks_activity(self):
+        self.assertEqual(self.check(Activity("different"),now=self.now+timedelta(seconds=120)),"stale")
+        self.assertEqual(self.check(Activity("rev",busy=True),now=self.now+timedelta(seconds=120)),"busy_or_cooldown")
+        self.assertEqual(self.check(now=self.now+timedelta(seconds=120)),"allowed")
     def test_unavailable(self):
         def broken(*args):raise OSError("unavailable")
         with self.assertRaises(OSError):

@@ -53,7 +53,7 @@ def permit(home,namespace,run,*,clock=None,activity_reader=read_activity,job_rea
             return "identity"
         def in_window():
             stamp=clock().timestamp()
-            return deadline is not None and window_end is not None and due<=stamp<=min(deadline,due+120) and stamp<window_end
+            return deadline is not None and window_end is not None and due<=stamp<=min(deadline,due+240) and stamp<window_end
         if not in_window():return "expired"
         if raw.get("delivery_enabled") and activity_reader is read_activity:
             from .interaction import activity as contact_activity

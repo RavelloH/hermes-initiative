@@ -251,6 +251,9 @@ Confirmed visible text is mirrored, not attachment payloads.
 The native protective monitor exits nonzero to prevent inference on a
 stale or denied permit. Hermes currently logs this as a local monitor
 failure; this is intentional fail-closed behavior, not a delivery failure.
+The native inference job may start up to 240 seconds after the scheduled
+opportunity, subject to its original execution deadline and active window.
+The separate 300-second claim-to-completion budget remains unchanged.
 Delivery can wait for the next Gateway housekeeping tick (up to roughly
 60 seconds). A candidate that exceeds its execution deadline or active
 window is discarded.
