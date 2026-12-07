@@ -160,3 +160,22 @@ class CadenceTests(unittest.TestCase):
         self.assertEqual(result["limits"]["high"],(2,6))
         self.ctx.set_config.assert_called_once_with("inference",{"high":6})
         self.assertEqual(config(self.home)["cadence_limits"],self.raw["cadence_limits"])
+
+    def test_autonomous_pause_is_separately_granted_and_expires(self):
+        from hermes_initiative.cadence import autonomous_pause
+        authorize=lambda *a:self.run
+        with self.assertRaises(ValueError):
+            apply(self.ctx,self.data,"pause",{"minutes":30},authorize=authorize,clock=lambda:100)
+        raw={**self.raw,"autonomous_pause_max_minutes":60,"pause_until":99999}
+        self.write(raw)
+        with self.assertRaises(ValueError):
+            apply(self.ctx,self.data,"pause",{"minutes":61},authorize=authorize,clock=lambda:100)
+        result=apply(self.ctx,self.data,"pause",{"minutes":30},authorize=authorize,clock=lambda:100)
+        self.assertEqual(result["pause_until"],1900)
+        self.assertEqual(config(self.home),raw)
+        self.assertEqual(autonomous_pause(self.store.path,raw,200),1900)
+        self.assertEqual(autonomous_pause(self.store.path,raw,200,except_run=self.run),0)
+        self.assertEqual(autonomous_pause(self.store.path,raw,1900),0)
+        self.assertEqual(autonomous_pause(self.store.path,{**raw,"autonomous_pause_max_minutes":0},200),0)
+        with self.assertRaises(PermissionError):
+            apply(self.ctx,self.data,"pause",{"minutes":10},authorize=authorize,clock=lambda:100)

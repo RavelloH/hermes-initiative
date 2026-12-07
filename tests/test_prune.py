@@ -57,3 +57,46 @@ class PruneTests(unittest.TestCase):
         (self.root/"inference-enabled").touch()
         with self.assertRaises(ValueError):self.clean()
         self.assertEqual(self.removed,[])
+
+    def test_automatic_only_after_terminal_delivery_and_usage(self):
+        from hermes_initiative.prune import automatic_prune
+        from hermes_initiative.outbox import Outbox
+        from hermes_initiative.bridge_intents import reserve_intent,finish_intent
+        self.seed("safe");self.seed("pending");self.seed("uncertain");self.seed("no-usage")
+        with self.store.tx() as db:
+            db.execute("CREATE TABLE native_results(run TEXT PRIMARY KEY,execution_id TEXT)")
+            db.execute("INSERT INTO native_results SELECT run,execution_id FROM native_links WHERE job<>'no-usage'")
+            runs=dict(db.execute("SELECT job,run FROM native_links"))
+        for j in self.jobs.values():j["wrap_response"]=False
+        reserve_intent(self.store,runs["pending"],{})
+        reserve_intent(self.store,runs["safe"],{})
+        finish_intent(self.store,runs["safe"],"mirrored")
+        box=Outbox(self.root/"outbox.db")
+        box.prepare(runs["uncertain"],"lane","rev","body",999)
+        box.begin_send(runs["uncertain"],"lane","rev",1);box.uncertain(runs["uncertain"])
+        scripts=self.home/"scripts";scripts.mkdir()
+        run=runs["safe"]
+        script=scripts/("initiative-guard-"+run+".py")
+        script.write_text("from hermes_initiative.execution_guard import permit\npermit('fixture','"+run+"')")
+        (self.root/"inference-enabled").touch()
+        def clean():
+            return automatic_prune(self.home,"fixture",now=self.now.timestamp(),get_job=self.jobs.get,remove_job=self.remove,observe=lambda *a:"completed_local",list_jobs=lambda:list(self.jobs.values()))
+        self.assertEqual(clean(),{"removed":1,"retained":1,"missing":0,"scripts":1})
+        self.assertEqual(self.removed,["safe"])
+        self.assertFalse(script.exists())
+        self.assertTrue(clean()["throttled"])
+        with self.store.tx() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM native_links").fetchone()[0],4)
+            self.assertEqual(db.execute("SELECT count(*) FROM native_results").fetchone()[0],3)
+
+    def test_manual_prune_preserves_unresolved_delivery(self):
+        from hermes_initiative.outbox import Outbox
+        from hermes_initiative.bridge_intents import reserve_intent
+        self.seed("pending");self.seed("unknown");self.seed("safe")
+        with self.store.tx() as db:runs=dict(db.execute("SELECT job,run FROM native_links"))
+        reserve_intent(self.store,runs["pending"],{})
+        box=Outbox(self.root/"outbox.db")
+        box.prepare(runs["unknown"],"lane","rev","body",999)
+        box.begin_send(runs["unknown"],"lane","rev",1);box.uncertain(runs["unknown"])
+        self.assertEqual(self.clean(),{"removed":1,"retained":2,"missing":0})
+        self.assertEqual(self.removed,["safe"])

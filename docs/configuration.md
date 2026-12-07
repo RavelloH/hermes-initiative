@@ -21,6 +21,8 @@ plugins:
         inference:
           enabled: false
           delivery_enabled: false
+          delivery_mode: auto
+          context_scope: linked_channels
           enabled_toolsets: [] # e.g. [xumu_stickers, search, recalloom]
           cadence_autonomy: false
           # Optional owner-authorized range overrides (omitted fields use defaults):
@@ -36,7 +38,9 @@ plugins:
           #   max_defers: 2
           max_daily: 4
           min_gap_minutes: 90
-          unanswered_weights: [1, 0.6, 0.25, 0]
+          # Optional legacy programmatic suppression; omit/null for Agent judgment.
+          # unanswered_weights: [1, 0.6, 0.25, 0]
+          defer_on_blocked: true
           utc_offset_minutes: 480
           start: 540
           end: 1410
@@ -65,27 +69,96 @@ Do not enable live delivery on an unvalidated runtime or production account.
 | delivery_enabled | Explicit opt-in to experimental proactive delivery |
 | max_daily | Maximum confirmed contacts per local day (1–24) |
 | min_gap_minutes | Minimum interval between confirmed contacts |
-| unanswered_weights | Probability per consecutive unanswered contact; final weight must be 0 |
+| unanswered_weights | Optional legacy probability per consecutive unanswered contact; final weight must be 0. Omit or set null to let the Agent decide |
+| defer_on_blocked | Default true: preserve pending opportunities blocked by activity, cooldown, minimum gap, temporary pause, unavailable runtime/channel, or safe pre-registration failures where feasible |
+| pause_until | Optional owner-set UTC Unix seconds; 0 clears. Temporarily suppresses new decisions and delivery, without changing long-term schedule or enablement. |
 | utc_offset_minutes | Fixed offset from UTC; no automatic daylight-saving adjustment |
 | start / end | Active window, minutes after midnight |
 | low / high | Minimum and maximum daily sampled opportunities, not guaranteed messages |
 | gap | Minimum gap between sampled opportunities, in minutes |
 | cooldown_minutes | Minimum time since recorded conversation activity, 0–1440 |
 | prompt | Editable contact preferences, up to 8192 UTF-8 bytes |
-| binding | Exact same-profile private route; optional thread_id |
+| binding | Primary exact same-profile private route and management owner; optional thread_id |
+| delivery_mode | auto selects the latest verified inbound route with a recent Gateway availability proof; fixed targets the primary binding. Existing configs without this field stay fixed. |
+| linked_channels | Operator-only explicit list of additional exact private routes belonging to the same person; empty by default |
+| context_scope | linked_channels (default) or channel (target history only); never arbitrary profile conversations |
 | enabled_toolsets | Explicit approved plugin toolsets, search or named enabled MCP services; empty by default |
 | cadence_autonomy | Opt in to the separate, bounded Cron pacing tool; false by default |
 | cadence_limits | Optional owner-authorized per-field ranges, within the autonomous ceilings below |
 
-### Switching channels
+### Switching and linking channels
 
-Stop Initiative in its current bound chat, then ask the Agent in an established
-private chat on the new platform to `rebind`. Rebinding preserves the preferences
-but leaves inference stopped until explicitly started. `unbind` in the current
-bound chat stops and clears the route (stored as `binding: unbound`). Old pending
-intents are revoked. Already-started network sends cannot be recalled. This
-assumes a single user owns the Hermes profile; do not allow untrusted users to
-configure a shared profile.
+New configurations created through management default to `auto`.
+Existing single-route configurations without `delivery_mode` remain fixed.
+To link a second established private conversation belonging to the same
+person, use direct Hermes slash commands:
+
+1. In the primary private chat, run `/initiative link`.
+2. In the new private chat, run the returned `/initiative join CODE`.
+3. In the original primary chat, run the confirmation command returned in
+   the new chat: `/initiative confirm CODE`.
+
+The two codes are independent, single-use, and expire after ten minutes
+from the original invitation. Only the primary owner may approve a link.
+The candidate must already have a real, exact private Hermes session.
+Configuration changes invalidate invitations; `/initiative cancel-link`
+cancels the active invitation. Do not share pairing codes with other people
+or paste them into model prompts. The normal Agent can explain these steps
+but cannot perform the pairing through its management tool.
+
+Use `/initiative channels` in the primary chat to list opaque channel IDs.
+`/initiative unlink ID` removes a secondary. `/initiative primary ID` promotes
+a linked route to primary (management owner and fixed delivery destination)
+while retaining the former primary as a secondary. These changes revoke
+pending runs and preserve the current enablement and schedule. A stopped
+Initiative does not authorize an unrelated chat to rebind. Operators may
+still edit the exact private bindings directly:
+
+```yaml
+delivery_mode: auto
+context_scope: linked_channels
+binding:
+  source: photon
+  chat_id: "EXACT_PRIMARY_CHAT_ID"
+  user_id: "EXACT_PRIMARY_USER_ID"
+  session_key: "EXACT_PRIMARY_SESSION_KEY"
+linked_channels:
+  - source: telegram
+    chat_id: "EXACT_SECONDARY_CHAT_ID"
+    user_id: "EXACT_SECONDARY_USER_ID"
+    session_key: "EXACT_SECONDARY_SESSION_KEY"
+```
+
+Linking does not grant secondary management privileges. There is no automatic
+identity matching by username or platform. All linked conversations must
+belong to the same person. Unresolved delivery anywhere in the profile
+blocks further contact instead of permitting cross-channel replay.
+
+The scheduler uses a profile-scoped daily identity independent of primary
+or delivery route. On upgrade, a unique existing daily plan is adopted in
+place, preserving native run identities and the sampled budget. If several
+legacy plans exist for the same local day, scheduling fails closed for that
+day instead of resampling; the next day can use a new profile plan.
+New days use the stable profile schedule key. Changes to the primary or
+delivery mode do not create another daily budget.
+
+Before inference, auto mode ranks exact authorized routes by verified inbound
+user timestamps, with Gateway route proofs no older than 120 seconds when
+live delivery is enabled. No eligible route means no inference. The target
+and group revision are frozen for that run. Changes on any linked route
+invalidate execution or delivery. The Gateway revalidates ownership,
+admissibility and adapter identity before sending. No post-generation
+channel switch or replay is permitted. An unreadable linked route defers
+the group rather than silently treating that route as inactive.
+
+Set `context_scope: channel` for target-only history; linked activity still
+controls the shared cooldown, contact counts and stale checks. History is
+bounded, chronological and follows same-route reset ancestry, not arbitrary
+forks or unrelated private chats.
+
+Only the primary owner may unbind, and only after removing all secondaries.
+Unbind stops and clears the route; it relinquishes the binding. This assumes
+one owner per Hermes profile. Already-started network sends cannot be recalled.
 
 ### Optional tools
 
@@ -171,7 +244,7 @@ current rule's end. It avoids the current minimum gap around all remaining
 scheduled opportunities and previous attempted runs. The replacement
 inherits the original window end and increments its persisted defer count.
 No feasible time or exhausted defers ends the opportunity without a new
-one. Skip and ordinary built-in denials consume the slot, never resample.
+one. Explicit hook skip consumes the slot. By default temporary built-in blocks postpone pending opportunities within the same day and can repack the remaining pending slots without a model call. Hard caps and explicit legacy unanswered policy still terminate opportunities; no cross-day carryover or retry of uncertain executions.
 
 The script runs through the current Python interpreter in isolated Python
 mode (`-I`), without a shell, with a minimal environment and bounded
@@ -225,7 +298,7 @@ values, while already claimed runs retain their original window and
 pacing policy. The security fingerprint excludes only the eight pacing
 fields; security changes and explicit operator revocation still fence
 old intents. All normal Agent configuration changes revoke pending runs.
-The stable schedule key depends on timezone and route, not pacing.
+The stable schedule key is profile-scoped; each existing legacy day retains its original key to preserve execution identities.
 
 The Cron prompt includes a bounded interaction snapshot: local time,
 confirmed contacts today, prospective next contact number, daily cap,
@@ -244,7 +317,7 @@ network send already started cannot be recalled. Unknown delivery is not replaye
 by Initiative. The per-call text path avoids Gateway retry/ledger recovery;
 platform SDK and media retry behavior still needs real-platform acceptance.
 Normal Gateway chat metadata is recognized; unknown metadata is excluded.
-Real inbound media replies reset the unanswered counter, without passing
+Verified inbound timestamps are persisted per exact private route and recovered across same-route session resets; branches and delegates are excluded. Real inbound media replies reset the unanswered counter, without passing
 attachment payloads into the text-only context. Mirror recovery isolates
 individual corrupt receipts; unresolved receipts still block new contacts.
 Confirmed visible text is mirrored, not attachment payloads.
@@ -282,3 +355,89 @@ Unknown executions and orphan scripts require manual review.
 
 `/initiative inference-status` and the status actions report aggregate
 statistics. Missing provider usage is reported as unknown, not zero.
+
+
+### Daily opportunity accounting and temporary pauses
+
+The sampled daily budget is a target for decision opportunities, not a
+guarantee of external messages. The checker postpones temporary pre-inference
+blocks without invoking the model; it can repack pending slots to preserve the
+maximum feasible number inside the same active window. No missed budget rolls
+over to tomorrow. If a registration may already exist, it is never
+automatically retried. Explicit policy skips, model silence and completed
+local decisions are recorded separately.
+
+To pause temporarily, configure `pause_until` as an absolute UTC Unix timestamp
+in seconds, or 0 to clear. Expiry automatically restores eligibility without
+changing the long-term cadence or granting permission. A normal Agent may
+set this only on the owner's request. Autonomous pauses use the separately authorized grant described below.
+
+`hermes initiative inference-status` (or the equivalent management tool)
+reports today's planned, pending and claimed opportunities, locally completed
+decisions, consumed execution permits, policy skips, terminal incomplete
+opportunities, postponement count, next due time and recent delivery states.
+A consumed permit is not proof that a model call completed. Cached channel
+activity and candidate platform are reported separately; they are not a live
+Gateway authorization. No status query calls a model.
+
+### Recent proactive context
+
+Up to 10 confirmed contacts and 4096 UTF-8 bytes of verified receipt text
+are included separately from the 40-message/8192-byte chat projection.
+Unconfirmed sends and raw generated attachment paths are not included.
+An exact route + receipt message ID removes a duplicate from chat history;
+matching text alone never removes a message. Media-only contacts are marked
+without exposing attachment payloads. The field `user_contact_after` denotes
+observed subsequent user interaction, not a semantic reply to that message.
+
+### Operator-only delivery recovery
+
+An unresolved delivery blocks new contacts across all routes. Inspect
+`hermes initiative inference-status` for the exact run ID and state. Stop
+and remove the Initiative checker before recovery; the run deadline must
+have expired by at least 120 seconds, and no pending bridge intent may
+remain. Recovery never resends a response.
+
+```sh
+hermes initiative inference-remove
+hermes initiative inference-recover --run RUN_ID --resolution close --reason "Unable to verify delivery; do not replay"
+hermes initiative inference-recover --run RUN_ID --resolution confirmed --confirmed-at UNIX_SECONDS --reason "Verified actual delivery"
+hermes initiative inference-recover --run RUN_ID --resolution retain-confirmed --reason "Verified receipt, history mirror no longer possible"
+```
+
+Choose exactly one resolution for the unresolved run. `confirmed` is an
+operator attestation of an unknown send and requires its observed delivery
+time, not the recovery time. It counts toward pacing but creates no fabricated
+platform receipt or chat history. `close` releases an unknown delivery without
+asserting it was not delivered. `retain-confirmed` keeps a genuine receipt
+and its original confirmation time without claiming its history was mirrored.
+A still-sending record is not eligible for these commands. Recovery is
+audited and terminal; it cannot rearm a run. Reinstall the checker explicitly
+if desired. Do not resolve records you have not actually reviewed.
+
+### Artifact retention
+
+`auto_prune` defaults to true and `artifact_retention_days` defaults to 7
+(1–365 days). The checker runs bounded maintenance at most once every 24
+hours, verifying completed native jobs, terminal delivery, persisted usage
+records and exact guard ownership before removing native job outputs and
+unreferenced monitor scripts. Uncertain jobs, pending sends and unresolved
+receipts are retained. Execution identities, usage, recovery audits and
+outbox records remain durable. Diagnostic database compaction is deliberately
+not part of this cleanup.
+
+### Autonomous temporary pause
+
+The operator or owner can explicitly grant `autonomous_pause_max_minutes`
+(0–1440, default 0/disabled) together with `cadence_autonomy: true`.
+The authorized Initiative Cron can use `initiative_adjust_cadence` with
+`action: pause` and `changes: {minutes: N}` once per run. This affects future
+opportunities only, never shortens or modifies the owner's `pause_until`,
+and expires automatically. Revoking the grant invalidates the stored
+autonomous pause. Long-term cadence is unchanged.
+
+A native execution that has conclusively failed before consuming its model
+permit can be replaced within the same active window. The original execution
+identity remains terminal; a new pending opportunity is scheduled only when
+the exact disabled, completed one-shot job and unchanged security configuration
+are verified. Ambiguous native executions and consumed permits are never retried.

@@ -24,7 +24,7 @@ def arm_once(links,request,*,clock,register=register_dry_run,activate=None,guard
     if not links.begin_registration(link.run):
         return None
     request=Submission(link.name,request.job,request.due,request.deadline,
-                       request.revision,request.scope,request.context,request.prompt,request.toolsets,request.target_platform,request.interaction,request.context_hint)
+                       request.revision,request.scope,request.context,request.prompt,request.toolsets,request.target_platform,request.interaction,request.context_hint,request.recent_contacts)
     # Only a paused, exact local-only job may be adopted.
     monitor=guard(link.run) if guard else None
     native=register(request,now=now,monitor_script=monitor) if monitor else register(request,now=now)

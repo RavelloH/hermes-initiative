@@ -10,7 +10,6 @@ from datetime import datetime,timezone
 from .runtime import config
 from .management import fingerprint,policy
 from .shadow import settings
-from .native_activity import parse_binding
 from .native_history import current_revision
 from .native_candidate import read_candidate
 from .native_links import Links
@@ -59,14 +58,29 @@ async def process(owner,home,root,*,clock=None):
     if not (root/"inference.db").is_file():return "no_runs"
     if not owner._plugin_injection_accepting() or getattr(owner.config,"multiplex_profiles",False):return "gateway_unavailable"
     clock=clock or (lambda:datetime.now(timezone.utc))
-    binding=parse_binding(raw["binding"])
+    from .channels import configured,enabled as group_enabled,group_activity,verify,publish_availability
+    channels=configured(raw)
     store=Store(root/"inference.db")
     links=Links(store.path)
     box=Outbox(root/"outbox.db")
+    if group_enabled(raw):
+        available=[]
+        for b in channels.lanes:
+            try:
+                sid,_=current_revision(home,b)
+                if await route(owner,home,b,sid) is not None:available.append(b.scope)
+            except Exception:
+                # A route whose ownership/admissibility cannot be proven is
+                # never advertised as eligible for a new contact.
+                continue
+        if fingerprint(config(home))==fingerprint(raw):
+            publish_availability(store,fingerprint(raw),available,clock().timestamp())
     # Reconcile confirmed receipts first. Never send again during recovery.
     with box.tx() as db:
-        mirrors=db.execute("SELECT run,revision,receipt FROM outbox WHERE scope=? AND state='delivered'",(binding.scope,)).fetchall()
-    for run,rev,receipt in mirrors:
+        mirrors=db.execute("SELECT run,scope,revision,receipt FROM outbox WHERE state='delivered'").fetchall()
+    for run,scope,rev,receipt in mirrors:
+        binding=channels.by_scope(scope)
+        if binding is None:continue
         try:
             sid,_=decode_receipt(receipt)
             if current_revision(home,binding)[0]!=sid:continue
@@ -80,9 +94,14 @@ async def process(owner,home,root,*,clock=None):
             # Preserve unresolved receipt and fail closed for new contacts,
             # but do not prevent recovery of other confirmed deliveries.
             log.warning("Initiative mirror recovery deferred: %s",type(exc).__name__)
+    if raw.get("pause_until",0)>clock().timestamp():return "paused"
+    from .cadence import autonomous_pause
     for run,hash_,scope,rev,deadline,window,status in pending(store):
         now=clock().astimezone(tz)
-        if hash_!=fingerprint(raw) or scope!=binding.scope or deadline is None or window is None or now.timestamp()>=min(deadline,window):
+        if autonomous_pause(store.path,raw,now.timestamp(),except_run=run)>now.timestamp():
+            finish_intent(store,run,"stale");continue
+        binding=channels.by_scope(scope)
+        if hash_!=fingerprint(raw) or binding is None or deadline is None or window is None or now.timestamp()>=min(deadline,window):
             finish_intent(store,run,"stale");continue
         if status in ("cancelled","failed","skipped"):
             finish_intent(store,run,status);continue
@@ -111,11 +130,17 @@ async def process(owner,home,root,*,clock=None):
                 check=await route(owner,home,binding,sid)
                 if check is None or check[1] is not adapter:continue
                 def latest():
+                    if autonomous_pause(store.path,config(home),clock().timestamp(),except_run=run)>clock().timestamp():raise RuntimeError("autonomous pause")
                     if fingerprint(config(home))!=fingerprint(raw) or not (root/"inference-enabled").is_file() or not owner._plugin_injection_accepting():
                         raise RuntimeError("configuration changed")
                     with store.tx() as local:
                         if local.execute("SELECT status FROM bridge_intents WHERE run=?",(run,)).fetchone()!=("pending",):
                             raise RuntimeError("delivery revoked")
+                    if group_enabled(raw):
+                        group=group_activity(home,channels,root,clock().astimezone(tz),target=binding)
+                        with store.tx() as local:
+                            if not verify(local,run,group):raise RuntimeError("linked activity changed")
+                        return group.activity
                     return activity(home,binding,root,clock().astimezone(tz))
                 result=await asyncio.wait_for(deliver(box,db,home,binding,run=run,session_id=sid,
                     snapshot=Activity(rev),body=candidate.body,deadline=min(deadline,window-1),

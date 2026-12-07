@@ -63,8 +63,10 @@ class DeliveryTests(unittest.TestCase):
         self.assertEqual(recover_mirrors(self.out,"s",self.mirror),0)
         self.assertEqual(self.run_delivery(run="r2"),"mirrored")
         self.assertEqual(len(self.sent),2)
-    def test_scope_lock_isolated(self):
+    def test_profile_lock_blocks_other_routes(self):
         self.assertEqual(self.run_delivery(mirror=lambda *a:False),"pending_mirror")
+        self.assertEqual(self.run_delivery(run="r2",scope="other"),"not_claimed")
+        self.assertEqual(recover_mirrors(self.out,"s",self.mirror),1)
         self.assertEqual(self.run_delivery(run="r2",scope="other"),"mirrored")
     def test_expiry(self):
         self.assertEqual(self.run_delivery(deadline=int(self.now.timestamp())-1),"stale")

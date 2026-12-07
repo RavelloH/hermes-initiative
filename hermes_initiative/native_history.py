@@ -103,3 +103,40 @@ def read_bound_transcript(home, session_id, binding, *, scan_limit=200):
             if not visible_text(row):continue
             result.append(Message(row.role,row.content,binding.scope,True))
         return result
+
+
+def linked_history(home,channels,target,*,scan_limit=200,max_messages=40):
+    """Bounded chronological private history, including same-route resets.
+    Only exact authorized lanes are projected; platform IDs are not exported.
+    """
+    from persistence_assembly import open_persistence_reader
+    from persistence.conversation.messages import TranscriptRead,TranscriptView
+    if not 1<=scan_limit<=500 or not 1<=max_messages<=100 or target not in channels.lanes:
+        raise ValueError("invalid history bounds")
+    lanes=channels.lanes if channels.context_scope=="linked_channels" else (target,)
+    result=[]
+    with open_persistence_reader(Path(home).resolve()) as store:
+        for b in lanes:
+            sid=_resolve_exact(store,b)
+            seen_sessions=set()
+            seen_messages=set()
+            count=0
+            # Bound work even if there are many empty reset segments.
+            for _ in range(32):
+                if sid is None or sid in seen_sessions:break
+                seen_sessions.add(sid)
+                r=store.sessions.get(sid)
+                if r is None or (r.source,r.chat_id,r.user_id,r.session_key,r.thread_id)!=(b.source,b.chat_id,b.user_id,b.session_key,b.thread_id) or r.chat_type not in ("dm","private","direct"):break
+                if getattr(r.lineage_kind,"value",None) in ("branch","delegate"):break
+                rows=store.messages.read_transcript(sid,TranscriptRead(view=TranscriptView.DISPLAY,limit=scan_limit,latest=True))
+                for row in reversed(rows):
+                    if not visible_text(row):continue
+                    ident=(row.role,row.platform_message_id) if row.platform_message_id else (row.role,getattr(row,"message_uid",None))
+                    if ident[1] and ident in seen_messages:continue
+                    if ident[1]:seen_messages.add(ident)
+                    result.append(Message(row.role,row.content,target.scope,True,platform=b.source,timestamp=row.timestamp,message_id=row.platform_message_id,origin_scope=b.scope))
+                    count+=1
+                    if count>=max_messages:break
+                if count>=max_messages:break
+                sid=r.parent_session_id
+    return sorted(result,key=lambda m:m.timestamp)[-max_messages:]

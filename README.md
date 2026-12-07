@@ -31,8 +31,8 @@ Tell your Agent how you want it to reach out. It manages Initiative for you.
 **Your Agent, your preferences.** Set the frequency, hours, conversation
 style and topics in natural language, without manually editing schedules.
 
-- **Natural timing** — Randomized opportunities within your preferred hours.
-- **Context-aware** — Recent conversation and activity guide when to reach out.
+- **Natural timing** — Randomized opportunities within your preferred hours; temporarily blocked opportunities are postponed when feasible.
+- **Context-aware** — Recent conversation and activity inform the Agent; unanswered contacts are advisory by default.
 - **Still your Hermes** — The independent Agent inherits its configured role and memory.
 - **Lightweight** — No inference before a scheduled opportunity; no full main-chat context reload.
 - **In your control** — Pause, adjust or inspect the feature whenever you like.
@@ -62,8 +62,11 @@ conversation. No manual chat-ID entry is required for this path.
 > “Enable Initiative with actual proactive messages in this chat. Start with
 > two opportunities a day, between noon and 10 PM.”
 
-To pause, say “Stop proactive conversations.” To move to another channel,
-stop in the old chat and ask the Agent in the new private chat to rebind.
+To pause, say “Stop proactive conversations.” Auto delivery can use the
+last active eligible private route among explicitly linked channels;
+existing fixed configurations retain their destination. Use the direct
+`/initiative link`, `join`, and `confirm` flow to link private channels. See
+[Configuration](docs/configuration.md) for details.
 You can also explicitly approve optional response-preparation plugins,
 such as a sticker toolset, narrow web search, or a named MCP service, in natural language.
 Optional pacing autonomy with owner-configurable limits lets Initiative adapt future contact frequency
@@ -101,6 +104,7 @@ For an operator-managed Shadow Mode, set `shadow.enabled: true` under
 `hermes initiative shadow-remove`.
 
 For manual Inference configuration, see [Configuration](docs/configuration.md).
+For beta.7 upgrades, see [beta.8 upgrade and acceptance notes](docs/upgrade-beta8.md).
 
 To uninstall, stop both checkers and disable their settings before removing
 the plugin. Already-running inference may finish.

@@ -6,6 +6,9 @@ from dataclasses import dataclass
 import hashlib
 import json
 
+class BeforeSubmission(RuntimeError):
+    """A verified pre-registration block; no native side effect has started."""
+
 @dataclass(frozen=True)
 class Submission:
     name: str
@@ -20,11 +23,12 @@ class Submission:
     target_platform: str = ''
     interaction: dict | None = None
     context_hint: str = ''
+    recent_contacts: tuple = ()
 
-def dispatch(store,job,now,activity,policy,rng,scope,read_messages,submit,*,grace=3600,run_timeout=None,prompt='',toolsets=(),target_platform='',gate_hook=None,rule=None,clock=None):
+def dispatch(store,job,now,activity,policy,rng,scope,read_messages,submit,*,grace=3600,run_timeout=None,prompt='',toolsets=(),target_platform='',gate_hook=None,rule=None,clock=None,defer_on_blocked=False,read_contacts=None):
     # This entrypoint is intended to run in a Hermes no_agent task.
     try:
-        gate=store.gate(job,now,activity,policy,rng,grace=grace,run_timeout=run_timeout)
+        gate=store.gate(job,now,activity,policy,rng,grace=grace,run_timeout=run_timeout,defer_rule=rule if defer_on_blocked else None)
     except Exception:
         return {"status":"check_failed","wakeAgent":False}
     if not gate["wakeAgent"]:
@@ -44,7 +48,12 @@ def dispatch(store,job,now,activity,policy,rng,scope,read_messages,submit,*,grac
             if verdict.decision=="skip":
                 return {"status":verdict.reason if verdict.reason.startswith("hook_error:") else "skipped_by_hook","wakeAgent":False}
             hint=verdict.context_hint
-        context=tuple(project(read_messages(),scope))
+        messages=read_messages()
+        contacts=()
+        if read_contacts is not None:
+            contacts,identities=read_contacts()
+            messages=[m for m in messages if not (m.role=="assistant" and (m.origin_scope,m.message_id) in identities)]
+        context=tuple(project(messages,scope))
         name="initiative-"+hashlib.sha256(json.dumps([scope,job,claim["due"]],ensure_ascii=True).encode()).hexdigest()[:32]
         def local_time(t):
             return t.astimezone(now.tzinfo).isoformat() if t is not None else None
@@ -52,12 +61,20 @@ def dispatch(store,job,now,activity,policy,rng,scope,read_messages,submit,*,grac
                      "max_daily":policy.cap,"unanswered":activity.unanswered,
                      "last_chat":local_time(activity.last_chat),"last_sent":local_time(activity.last_sent),
                      "local_time":now.isoformat()}
-        request=Submission(name,job,claim["due"],claim["deadline"],claim["revision"],scope,context,prompt,tuple(toolsets),target_platform,interaction,hint)
+        if activity.last_user_at is not None:interaction["last_user_at"]=local_time(activity.last_user_at)
+        request=Submission(name,job,claim["due"],claim["deadline"],claim["revision"],scope,context,prompt,tuple(toolsets),target_platform,interaction,hint,tuple(contacts))
     except Exception:
+        if defer_on_blocked and rule is not None:
+            return store.postpone_due(job,(clock() if clock else now).astimezone(now.tzinfo),rule,"context_unavailable",policy,claimed_due=claim["due"])
         store.finish(job,claim["due"],"failed")
         return {"status":"context_failed","wakeAgent":False}
     try:
         submit(request)
+    except BeforeSubmission:
+        if defer_on_blocked and rule is not None:
+            return store.postpone_due(job,(clock() if clock else now).astimezone(now.tzinfo),rule,"pre_submission_stale",policy,claimed_due=claim["due"])
+        store.finish(job,claim["due"],"failed")
+        return {"status":"pre_submission_stale","wakeAgent":False}
     except Exception:
         # Registration may have succeeded before error. Never blindly resubmit.
         store.finish(job,claim["due"],"unknown")

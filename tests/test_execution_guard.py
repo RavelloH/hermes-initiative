@@ -107,3 +107,48 @@ class GuardTests(unittest.TestCase):
         self.assertEqual(check(),"native_identity")
         native["enabled_toolsets"]=["xumu_stickers","no_mcp"]
         self.assertEqual(check(),"allowed")
+
+
+    def test_linked_route_requires_frozen_group_revision(self):
+        from unittest.mock import patch
+        from hermes_initiative.channels import Group,freeze
+        path=self.home/"config.yaml"
+        cfg=json.loads(path.read_text())
+        raw=cfg["plugins"]["entries"]["initiative"]["settings"]["inference"]
+        raw["binding"]=asdict(Binding("photon","other","other-owner","other-key"))
+        raw["linked_channels"]=[asdict(self.b)]
+        raw["delivery_mode"]="auto"
+        path.write_text(json.dumps(cfg))
+        original=Group(self.b,Activity("rev"),"group-a")
+        changed=Group(self.b,Activity("rev"),"group-b")
+        with patch("hermes_initiative.channels.group_activity",return_value=original):
+            self.assertEqual(self.check(),"stale") # no frozen group proof
+        freeze(self.store,self.run,original)
+        with patch("hermes_initiative.channels.group_activity",return_value=changed):
+            self.assertEqual(self.check(),"stale") # other lane changed
+        with patch("hermes_initiative.channels.group_activity",return_value=original):
+            self.assertEqual(self.check(),"allowed")
+            self.assertEqual(self.check(),"consumed")
+        raw["linked_channels"]=[]
+        path.write_text(json.dumps(cfg))
+        self.assertEqual(self.check(),"identity")
+
+    def test_owner_pause_denies_permit_and_expires(self):
+        path=self.home/"config.yaml"
+        cfg=json.loads(path.read_text())
+        raw=cfg["plugins"]["entries"]["initiative"]["settings"]["inference"]
+        raw["pause_until"]=int(self.now.timestamp()+60)
+        path.write_text(json.dumps(cfg))
+        self.assertEqual(self.check(),"paused")
+        self.assertEqual(self.check(now=self.now+timedelta(seconds=60)),"allowed")
+
+    def test_configuration_changes_during_history_read(self):
+        path=self.home/"config.yaml"
+        def changing(*args):
+            cfg=json.loads(path.read_text())
+            cfg["plugins"]["entries"]["initiative"]["settings"]["inference"]["prompt"]="changed mid-read"
+            path.write_text(json.dumps(cfg))
+            return Activity("rev")
+        self.assertEqual(permit(self.home,"test",self.run,clock=lambda:self.now,activity_reader=changing),"configuration_changed")
+        with self.store.tx() as db:
+            self.assertFalse(db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='execution_permits'").fetchone())

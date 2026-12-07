@@ -7,10 +7,15 @@ from contextlib import closing
 from .core import Daily, Store, Activity, Policy
 
 def setup_cli(parser):
-    parser.add_argument("action",nargs="?",default="status",choices=["status","preview","tick","shadow-install","shadow-remove","inference-status","inference-install","inference-remove","inference-prune","doctor"])
+    parser.add_argument("action",nargs="?",default="status",choices=["status","preview","tick","shadow-install","shadow-remove","inference-status","inference-install","inference-remove","inference-prune","inference-recover","doctor"])
+
+    parser.add_argument("--run",help="Exact unresolved run ID (operator recovery)")
+    parser.add_argument("--resolution",choices=["confirmed","close","retain-confirmed"])
+    parser.add_argument("--confirmed-at",type=float,help="Observed delivery UTC Unix seconds for confirmed")
+    parser.add_argument("--reason",help="Operator recovery audit reason")
 
 def settings(raw):
-    if not isinstance(raw,dict) or set(raw)-{"enabled","utc_offset_minutes","start","end","low","high","gap","binding","prompt","cooldown_minutes","delivery_enabled","max_daily","min_gap_minutes","unanswered_weights","enabled_toolsets","cadence_autonomy","cadence_limits","gate_hook"}:
+    if not isinstance(raw,dict) or set(raw)-{"enabled","utc_offset_minutes","start","end","low","high","gap","binding","prompt","cooldown_minutes","delivery_enabled","max_daily","min_gap_minutes","unanswered_weights","enabled_toolsets","cadence_autonomy","cadence_limits","gate_hook","defer_on_blocked","delivery_mode","linked_channels","context_scope","pause_until","artifact_retention_days","auto_prune","autonomous_pause_max_minutes"}:
         raise ValueError("invalid shadow settings")
     enabled=raw.get("enabled",False)
     offset=raw.get("utc_offset_minutes",480)
@@ -20,15 +25,23 @@ def settings(raw):
     if "prompt" in raw and (not isinstance(raw["prompt"],str) or len(raw["prompt"].encode("utf8"))>8192):raise ValueError("invalid prompt (max 8192 bytes)")
     if "cooldown_minutes" in raw and (type(raw["cooldown_minutes"]) is not int or not 0<=raw["cooldown_minutes"]<=1440):raise ValueError("invalid cooldown")
     if type(raw.get("delivery_enabled",False)) is not bool or type(raw.get("cadence_autonomy",False)) is not bool:raise ValueError("invalid opt-in")
-    from .cadence import limits
+    from .cadence import limits,pause_limit
     limits(raw)
+    pause_limit(raw)
     from .gate_hook import settings as hook_settings
     hook_settings(raw)
     from .toolsets import selected_toolsets
     selected_toolsets(raw)
     if raw.get("binding") is not None:
-        from .native_activity import parse_binding
-        parse_binding(raw["binding"])
+        from .channels import configured
+        configured(raw)
+    elif raw.get("linked_channels"):
+        raise ValueError("linked channels require a primary binding")
+    if type(raw.get("defer_on_blocked",True)) is not bool:raise ValueError("invalid defer_on_blocked")
+    retention=raw.get("artifact_retention_days",7)
+    if type(retention) is not int or not 1<=retention<=365 or type(raw.get("auto_prune",True)) is not bool:raise ValueError("invalid artifact retention")
+    pause=raw.get("pause_until",0)
+    if type(pause) is not int or not 0<=pause<=253402300799:raise ValueError("invalid pause_until: UTC epoch seconds, 0 clears")
     return enabled,timezone(timedelta(minutes=offset)),Daily(**vals)
 
 class Shadow:
