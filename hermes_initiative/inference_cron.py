@@ -39,6 +39,8 @@ def status(root,data):
     from ruamel.yaml import YAML
     result["delivery_configured"]=bool(raw.get("delivery_enabled"))
     result["bound_platform"]=(raw.get("binding") or {}).get("source")
+    result["delivery_mode"]=raw.get("delivery_mode","fixed")
+    result["linked_platforms"]=[x.get("source") for x in raw.get("linked_channels",[])]
     result["cadence_autonomy"]=raw.get("cadence_autonomy",False)
     try:result["enabled_toolsets"]=effective_toolsets(raw,YAML(typ="safe",pure=True).load((home/"config.yaml").read_text(encoding="utf-8-sig")) or {})
     except ValueError as exc:result["toolset_error"]=str(exc)

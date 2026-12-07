@@ -4,8 +4,8 @@ from datetime import datetime,timezone
 import random,hashlib,json
 from .shadow import settings
 from .core import Store,Policy
-from .native_activity import parse_binding,read_activity
-from .native_history import read_current_snapshot
+from .native_activity import read_activity
+from .native_history import linked_history,current_revision
 from .native_links import Links
 from .native_results import record_completed,totals
 from .auto_native import arm_once
@@ -52,7 +52,9 @@ def _tick(home,namespace,*,clock=None,rng=None):
     if not enabled:
         from .revocation import revoke_pending
         return {"status":"disabled",**revoke_pending(home,namespace)}
-    binding=parse_binding(raw.get("binding"))
+    from .channels import configured,enabled as group_enabled,group_activity,freeze as freeze_channels,available_scopes
+    channels=configured(raw)
+    binding=channels.primary
     defer_on_blocked=raw.get("defer_on_blocked",True)
     if type(defer_on_blocked) is not bool:raise ValueError("defer_on_blocked must be boolean")
     from .management import policy,fingerprint
@@ -113,20 +115,34 @@ def _tick(home,namespace,*,clock=None,rng=None):
             from .interaction import activity as contact_activity
             return contact_activity(home,binding,root,clock().astimezone(tz))
         return read_activity(home,binding)
-    try: activity=read_live_activity()
+    group=None
+    try:
+        if group_enabled(raw):
+            eligible=None
+            if raw.get("delivery_enabled"):
+                eligible=available_scopes(store,fingerprint(raw),clock().timestamp())
+                if not eligible:return {"status":"channel_unavailable"}
+            group=group_activity(home,channels,root,clock().astimezone(tz),eligible=eligible)
+            binding=group.target
+            activity=group.activity
+        else:activity=read_live_activity()
     except Exception:return {"status":"activity_unavailable"}
     from .dispatch import dispatch
     def read_messages():
-        snap=read_current_snapshot(home,binding)
-        if snap.revision!=activity.revision:raise RuntimeError("stale snapshot")
-        return snap.messages
+        messages=linked_history(home,channels,binding)
+        if current_revision(home,binding)[1]!=activity.revision:raise RuntimeError("stale snapshot")
+        return messages
     def submit(request):
         # Check live configuration and activity again before arming.
-        if config(home)!=raw or read_live_activity().revision!=activity.revision:
-            raise RuntimeError("stale configuration or activity")
+        if config(home)!=raw:raise RuntimeError("stale configuration")
+        if group is not None:
+            latest=group_activity(home,channels,root,clock().astimezone(tz),target=binding)
+            if latest.revision!=group.revision:raise RuntimeError("stale linked activity")
+        elif read_live_activity().revision!=activity.revision:raise RuntimeError("stale activity")
         def guard(run):
             from .cadence import freeze
             freeze(store,run,raw)
+            if group is not None:freeze_channels(store,run,group)
             if raw.get("delivery_enabled"):
                 from .bridge_intents import reserve_intent
                 reserve_intent(store,run,raw)

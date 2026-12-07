@@ -58,4 +58,5 @@ def activity(home,binding,root,now):
         db.execute("INSERT INTO interaction_state VALUES (?,?) ON CONFLICT(scope) DO UPDATE SET last_user_at=MAX(last_user_at,excluded.last_user_at)",(binding.scope,last_user))
         last_user=db.execute("SELECT last_user_at FROM interaction_state WHERE scope=?",(binding.scope,)).fetchone()[0]
     last_sent,count,unanswered=contact_counts(sent,last_user,now)
-    return replace(base,last_sent=last_sent,sent_today=count,unanswered=unanswered,waiting=bool(unresolved))
+    return replace(base,last_sent=last_sent,sent_today=count,unanswered=unanswered,waiting=bool(unresolved),
+                   last_user_at=datetime.fromtimestamp(last_user,timezone.utc) if last_user else None)

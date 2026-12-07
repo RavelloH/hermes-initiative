@@ -12,7 +12,7 @@ from .core import Policy
 from datetime import timedelta
 import hashlib,json
 
-EDITABLE={"enabled","utc_offset_minutes","start","end","low","high","gap","prompt","cooldown_minutes","delivery_enabled","max_daily","min_gap_minutes","unanswered_weights","enabled_toolsets","cadence_autonomy","cadence_limits","defer_on_blocked"}
+EDITABLE={"enabled","utc_offset_minutes","start","end","low","high","gap","prompt","cooldown_minutes","delivery_enabled","max_daily","min_gap_minutes","unanswered_weights","enabled_toolsets","cadence_autonomy","cadence_limits","defer_on_blocked","delivery_mode","context_scope"}
 
 def policy(raw):
     if type(raw.get("defer_on_blocked",True)) is not bool:raise ValueError("defer_on_blocked must be boolean")
@@ -72,6 +72,12 @@ def apply(ctx,root,data,action,changes=None,*,resolve=binding_for_turn):
             raise ValueError("Only Initiative scheduling and prompt settings are editable")
         if action!="configure" and changes:raise ValueError("Use configure for policy edits")
         proposed={**raw,**changes,"binding":asdict(b)}
+        if previous is None and "delivery_mode" not in raw and "delivery_mode" not in changes:
+            proposed["delivery_mode"]="auto"
+        # Only the existing primary owner can manage settings. Additional
+        # identities are explicitly operator-linked, not inferred from chat.
+        if action in ("rebind","unbind") and raw.get("linked_channels"):
+            raise PermissionError("Operator must remove linked channels before rebinding or unbinding")
         if "cadence_limits" in changes:
             # Native settings writer merges mappings. Resolve a partial
             # owner update explicitly, preserving other authorized ranges.

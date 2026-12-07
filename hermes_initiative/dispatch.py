@@ -52,6 +52,7 @@ def dispatch(store,job,now,activity,policy,rng,scope,read_messages,submit,*,grac
                      "max_daily":policy.cap,"unanswered":activity.unanswered,
                      "last_chat":local_time(activity.last_chat),"last_sent":local_time(activity.last_sent),
                      "local_time":now.isoformat()}
+        if activity.last_user_at is not None:interaction["last_user_at"]=local_time(activity.last_user_at)
         request=Submission(name,job,claim["due"],claim["deadline"],claim["revision"],scope,context,prompt,tuple(toolsets),target_platform,interaction,hint)
     except Exception:
         store.finish(job,claim["due"],"failed")

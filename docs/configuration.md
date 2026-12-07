@@ -21,6 +21,8 @@ plugins:
         inference:
           enabled: false
           delivery_enabled: false
+          delivery_mode: auto
+          context_scope: linked_channels
           enabled_toolsets: [] # e.g. [xumu_stickers, search, recalloom]
           cadence_autonomy: false
           # Optional owner-authorized range overrides (omitted fields use defaults):
@@ -75,20 +77,69 @@ Do not enable live delivery on an unvalidated runtime or production account.
 | gap | Minimum gap between sampled opportunities, in minutes |
 | cooldown_minutes | Minimum time since recorded conversation activity, 0–1440 |
 | prompt | Editable contact preferences, up to 8192 UTF-8 bytes |
-| binding | Exact same-profile private route; optional thread_id |
+| binding | Primary exact same-profile private route and management owner; optional thread_id |
+| delivery_mode | auto selects the latest verified inbound route with a recent Gateway availability proof; fixed targets the primary binding. Existing configs without this field stay fixed. |
+| linked_channels | Operator-only explicit list of additional exact private routes belonging to the same person; empty by default |
+| context_scope | linked_channels (default) or channel (target history only); never arbitrary profile conversations |
 | enabled_toolsets | Explicit approved plugin toolsets, search or named enabled MCP services; empty by default |
 | cadence_autonomy | Opt in to the separate, bounded Cron pacing tool; false by default |
 | cadence_limits | Optional owner-authorized per-field ranges, within the autonomous ceilings below |
 
-### Switching channels
+### Switching and linking channels
 
-Stop Initiative in its current bound chat, then ask the Agent in an established
-private chat on the new platform to `rebind`. Rebinding preserves the preferences
-but leaves inference stopped until explicitly started. `unbind` in the current
-bound chat stops and clears the route (stored as `binding: unbound`). Old pending
-intents are revoked. Already-started network sends cannot be recalled. This
-assumes a single user owns the Hermes profile; do not allow untrusted users to
-configure a shared profile.
+For a new configuration created through management, delivery defaults to
+`auto`. Existing single-route configurations without `delivery_mode` keep
+their fixed destination. Switch to `auto` explicitly to opt in to automatic
+routing. For now, the operator must establish the additional private
+conversations and verify that their actual users are the same person before
+adding their exact identities to `linked_channels`:
+
+```yaml
+delivery_mode: auto
+context_scope: linked_channels
+binding:
+  source: photon
+  chat_id: "EXACT_PRIMARY_CHAT_ID"
+  user_id: "EXACT_PRIMARY_USER_ID"
+  session_key: "EXACT_PRIMARY_SESSION_KEY"
+linked_channels:
+  - source: telegram
+    chat_id: "EXACT_SECONDARY_CHAT_ID"
+    user_id: "EXACT_SECONDARY_USER_ID"
+    session_key: "EXACT_SECONDARY_SESSION_KEY"
+```
+
+The primary route remains the sole management owner; linking does not grant
+the secondary chat configuration privileges. There is no automatic identity
+matching by platform or username. The registry is operator-only in this
+release slice. Use the same profile and private conversations only.
+Changing the registry revokes previously authorized runs via the security
+fingerprint. Unresolved delivery anywhere in the profile blocks further
+group contact rather than allowing a cross-channel resend.
+
+The scheduler is shared across the linked routes and is keyed by the primary
+binding, not the currently selected destination. Before inference, auto mode
+ranks exact authorized routes by verified inbound user timestamps, using
+Gateway route proofs no older than 120 seconds when live delivery is enabled.
+No eligible route means no inference. The selected route and the group
+revision are frozen for that run. Changes on any linked route invalidate
+the execution or delivery, even when the target itself has not changed.
+The Gateway revalidates exact ownership, admissibility and adapter identity
+immediately before sending. No post-generation channel switch or replay
+is allowed. If a linked route cannot be read safely, the group defers
+rather than treating that route as inactive.
+
+Set `context_scope: channel` for target-only history; linked activity still
+controls the shared cooldown, contact counts and stale checks. History is
+bounded, chronological and follows same-route reset ancestry, never
+arbitrary forks or unrelated private chats.
+
+For a legacy single-route move, stop Initiative in its current bound chat,
+then ask the Agent in an established private chat to `rebind`. Rebinding
+preserves preferences but leaves inference stopped until explicitly started.
+`unbind` stops and clears the route. Remove all linked routes as an operator
+before changing or clearing the primary. Already-started network sends
+cannot be recalled. This assumes one owner per Hermes profile.
 
 ### Optional tools
 
@@ -228,7 +279,7 @@ values, while already claimed runs retain their original window and
 pacing policy. The security fingerprint excludes only the eight pacing
 fields; security changes and explicit operator revocation still fence
 old intents. All normal Agent configuration changes revoke pending runs.
-The stable schedule key depends on timezone and route, not pacing.
+The stable schedule key depends on timezone and the primary owner route, not pacing or the automatically selected delivery route.
 
 The Cron prompt includes a bounded interaction snapshot: local time,
 confirmed contacts today, prospective next contact number, daily cap,

@@ -107,3 +107,28 @@ class GuardTests(unittest.TestCase):
         self.assertEqual(check(),"native_identity")
         native["enabled_toolsets"]=["xumu_stickers","no_mcp"]
         self.assertEqual(check(),"allowed")
+
+
+    def test_linked_route_requires_frozen_group_revision(self):
+        from unittest.mock import patch
+        from hermes_initiative.channels import Group,freeze
+        path=self.home/"config.yaml"
+        cfg=json.loads(path.read_text())
+        raw=cfg["plugins"]["entries"]["initiative"]["settings"]["inference"]
+        raw["binding"]=asdict(Binding("photon","other","other-owner","other-key"))
+        raw["linked_channels"]=[asdict(self.b)]
+        raw["delivery_mode"]="auto"
+        path.write_text(json.dumps(cfg))
+        original=Group(self.b,Activity("rev"),"group-a")
+        changed=Group(self.b,Activity("rev"),"group-b")
+        with patch("hermes_initiative.channels.group_activity",return_value=original):
+            self.assertEqual(self.check(),"stale") # no frozen group proof
+        freeze(self.store,self.run,original)
+        with patch("hermes_initiative.channels.group_activity",return_value=changed):
+            self.assertEqual(self.check(),"stale") # other lane changed
+        with patch("hermes_initiative.channels.group_activity",return_value=original):
+            self.assertEqual(self.check(),"allowed")
+            self.assertEqual(self.check(),"consumed")
+        raw["linked_channels"]=[]
+        path.write_text(json.dumps(cfg))
+        self.assertEqual(self.check(),"identity")

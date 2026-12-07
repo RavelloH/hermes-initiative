@@ -69,7 +69,6 @@ def frozen_config(store,run,raw):
 
 def authorized_run(ctx,home,data,raw,*,clock=time.time):
     from .management import fingerprint
-    from .native_activity import parse_binding
     from .runtime import job_key
     from .shadow import settings
     from cron.executions import get_execution,list_executions
@@ -84,7 +83,9 @@ def authorized_run(ctx,home,data,raw,*,clock=time.time):
         raise PermissionError("Profile identity mismatch")
     if raw.get("enabled") is not True or raw.get("cadence_autonomy") is not True or not (data/"inference-enabled").is_file():
         raise PermissionError("Cadence autonomy disabled")
-    binding=parse_binding(raw.get("binding"))
+    from .channels import configured
+    channels=configured(raw)
+    binding=channels.primary
     _,tz,rule=settings(raw)
     path=data/"inference.db"
     if not path.is_file() or path.is_symlink():raise PermissionError("Missing execution ledger")
@@ -96,7 +97,7 @@ def authorized_run(ctx,home,data,raw,*,clock=time.time):
             WHERE l.job_id=?""",(e.job_id,)).fetchone()
         if not row:raise PermissionError("No owned consumed permit")
         run,name,scope,job,phase,eid,status,deadline,security=row
-        if name!=e.job_name or scope!=binding.scope or job!=job_key(tz,rule,binding) or phase not in ("submitting","observed") or eid not in (None,e.execution_id) or status!="claimed" or deadline is None or clock()>=deadline or security!=fingerprint(raw):
+        if name!=e.job_name or channels.by_scope(scope) is None or job!=job_key(tz,rule,binding) or phase not in ("submitting","observed") or eid not in (None,e.execution_id) or status!="claimed" or deadline is None or clock()>=deadline or security!=fingerprint(raw):
             raise PermissionError("Execution no longer authorized")
     attempts=list_executions(job_id=e.job_id,limit=2)
     native=get_execution(e.execution_id)

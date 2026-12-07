@@ -62,8 +62,10 @@ conversation. No manual chat-ID entry is required for this path.
 > “Enable Initiative with actual proactive messages in this chat. Start with
 > two opportunities a day, between noon and 10 PM.”
 
-To pause, say “Stop proactive conversations.” To move to another channel,
-stop in the old chat and ask the Agent in the new private chat to rebind.
+To pause, say “Stop proactive conversations.” Auto delivery can use the
+last active eligible private route among explicitly operator-linked channels;
+existing fixed configurations retain their destination. See [Configuration](docs/configuration.md)
+for linked channel setup and legacy rebinding.
 You can also explicitly approve optional response-preparation plugins,
 such as a sticker toolset, narrow web search, or a named MCP service, in natural language.
 Optional pacing autonomy with owner-configurable limits lets Initiative adapt future contact frequency

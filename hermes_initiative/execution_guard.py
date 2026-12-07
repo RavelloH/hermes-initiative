@@ -4,7 +4,7 @@ from pathlib import Path
 from contextlib import closing
 import sqlite3
 import re
-from .native_activity import parse_binding, read_activity
+from .native_activity import read_activity
 from .core import Policy
 
 def permit(home,namespace,run,*,clock=None,activity_reader=read_activity,job_reader=None,expected_config=None):
@@ -26,7 +26,9 @@ def permit(home,namespace,run,*,clock=None,activity_reader=read_activity,job_rea
         return "disabled"
     from .management import policy,fingerprint
     if expected_config is not None and fingerprint(raw)!=expected_config:return "configuration_changed"
-    binding=parse_binding(raw.get("binding"))
+    from .channels import configured,enabled as group_enabled,group_activity,verify
+    channels=configured(raw)
+    binding=channels.primary
     root=home/"plugin-data"/namespace
     path=root/"inference.db"
     if root.resolve().parent!=(home/"plugin-data").resolve() or not path.is_file() or path.is_symlink():
@@ -49,13 +51,20 @@ def permit(home,namespace,run,*,clock=None,activity_reader=read_activity,job_rea
             native=job_reader(jid) if jid else None
             if not native or native.get("id")!=jid or native.get("name")!=name or native.get("monitor_script")!="initiative-guard-"+run+".py" or native.get("deliver")!="local" or native.get("failure_deliver")!="local" or native.get("attach_to_session") is not False or native.get("wrap_response") is not False or native.get("enabled_toolsets")!=expected_toolsets:
                 return "native_identity"
-        if scope!=binding.scope or phase not in ("submitting","observed") or not jid or status!="claimed":
+        binding=channels.by_scope(scope)
+        if binding is None or phase not in ("submitting","observed") or not jid or status!="claimed":
             return "identity"
         def in_window():
             stamp=clock().timestamp()
             return deadline is not None and window_end is not None and due<=stamp<=min(deadline,due+240) and stamp<window_end
         if not in_window():return "expired"
-        if raw.get("delivery_enabled") and activity_reader is read_activity:
+        if group_enabled(raw):
+            from .shadow import settings
+            _,tz,_=settings(raw)
+            group=group_activity(home,channels,root,clock().astimezone(tz),target=binding)
+            if not verify(db,run,group):return "stale"
+            activity=group.activity
+        elif raw.get("delivery_enabled") and activity_reader is read_activity:
             from .interaction import activity as contact_activity
             from .shadow import settings
             _,tz,_=settings(raw)

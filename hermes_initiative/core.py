@@ -31,6 +31,8 @@ class Message:
     scope: str
     visible: bool = False
     kind: str = "chat"
+    platform: str | None = None
+    timestamp: float | None = None
 
 def project(messages, scope, max_messages=40, max_bytes=8192):
     # Strict allowlist; adapter must verify actual visibility and scope.
@@ -44,7 +46,10 @@ def project(messages, scope, max_messages=40, max_bytes=8192):
         text=m.text.encode("utf-8")[-remaining:].decode("utf-8",errors="ignore")
         if not text:
             break
-        result.append({"role":m.role,"text":text})
+        row={"role":m.role,"text":text}
+        if m.platform is not None:row["platform"]=m.platform
+        if m.timestamp is not None:row["time"]=datetime.fromtimestamp(m.timestamp,timezone.utc).isoformat()
+        result.append(row)
         remaining-=len(text.encode("utf-8"))
         if len(result)>=max_messages or remaining<=0:
             break
@@ -59,6 +64,7 @@ class Activity:
     waiting: bool = False
     unanswered: int = 0
     sent_today: int = 0
+    last_user_at: datetime | None = None
 
 @dataclass(frozen=True)
 class Policy:

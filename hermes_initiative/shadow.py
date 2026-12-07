@@ -10,7 +10,7 @@ def setup_cli(parser):
     parser.add_argument("action",nargs="?",default="status",choices=["status","preview","tick","shadow-install","shadow-remove","inference-status","inference-install","inference-remove","inference-prune","doctor"])
 
 def settings(raw):
-    if not isinstance(raw,dict) or set(raw)-{"enabled","utc_offset_minutes","start","end","low","high","gap","binding","prompt","cooldown_minutes","delivery_enabled","max_daily","min_gap_minutes","unanswered_weights","enabled_toolsets","cadence_autonomy","cadence_limits","gate_hook"}:
+    if not isinstance(raw,dict) or set(raw)-{"enabled","utc_offset_minutes","start","end","low","high","gap","binding","prompt","cooldown_minutes","delivery_enabled","max_daily","min_gap_minutes","unanswered_weights","enabled_toolsets","cadence_autonomy","cadence_limits","gate_hook","defer_on_blocked","delivery_mode","linked_channels","context_scope"}:
         raise ValueError("invalid shadow settings")
     enabled=raw.get("enabled",False)
     offset=raw.get("utc_offset_minutes",480)
@@ -27,8 +27,11 @@ def settings(raw):
     from .toolsets import selected_toolsets
     selected_toolsets(raw)
     if raw.get("binding") is not None:
-        from .native_activity import parse_binding
-        parse_binding(raw["binding"])
+        from .channels import configured
+        configured(raw)
+    elif raw.get("linked_channels"):
+        raise ValueError("linked channels require a primary binding")
+    if type(raw.get("defer_on_blocked",True)) is not bool:raise ValueError("invalid defer_on_blocked")
     return enabled,timezone(timedelta(minutes=offset)),Daily(**vals)
 
 class Shadow:
