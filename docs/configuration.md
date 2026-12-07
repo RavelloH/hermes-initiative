@@ -435,3 +435,9 @@ The authorized Initiative Cron can use `initiative_adjust_cadence` with
 opportunities only, never shortens or modifies the owner's `pause_until`,
 and expires automatically. Revoking the grant invalidates the stored
 autonomous pause. Long-term cadence is unchanged.
+
+A native execution that has conclusively failed before consuming its model
+permit can be replaced within the same active window. The original execution
+identity remains terminal; a new pending opportunity is scheduled only when
+the exact disabled, completed one-shot job and unchanged security configuration
+are verified. Ambiguous native executions and consumed permits are never retried.

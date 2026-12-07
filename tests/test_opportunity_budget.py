@@ -107,3 +107,28 @@ class BudgetTests(unittest.TestCase):
         self.assertEqual(info["candidate_platform"],"telegram")
         self.assertEqual(len(info["channels"]),2)
         self.assertEqual(before,(self.root/"outbox.db").read_bytes())
+
+    def test_failed_native_without_permit_replaced_once(self):
+        from hermes_initiative.prepermit import replace_failed
+        from hermes_initiative.cadence import freeze
+        self.store.gate("job",self.now,Activity("rev"),self.policy,random.Random(1))
+        links=Links(self.store.path)
+        run=links.reserve("scope","job",self.due,"rev").run
+        links.begin_registration(run);links.bind_job(run,"native");links.begin_submission(run)
+        row={"id":"exec","job_id":"native","status":"failed"}
+        self.assertEqual(links.observe(run,list_attempts=lambda _: [row],read_execution=lambda _:row),"failed")
+        raw={}
+        freeze(self.store,run,raw)
+        native={"id":"native","name":links.get(run).name,"enabled":False,"state":"completed","monitor_script":"initiative-guard-"+run+".py","deliver":"local","failure_deliver":"local","attach_to_session":False,"wrap_response":False,"schedule":{"kind":"once"},"repeat":{"times":1,"completed":1}}
+        when=self.now+timedelta(minutes=2)
+        self.assertFalse(replace_failed(self.store,run,when,self.rule,raw,native={**native,"enabled":True}))
+        with self.store.tx() as db:
+            db.execute("CREATE TABLE execution_permits(run TEXT PRIMARY KEY,consumed_at REAL)")
+            db.execute("INSERT INTO execution_permits VALUES (?,?)",(run,self.due))
+        self.assertFalse(replace_failed(self.store,run,when,self.rule,raw,native=native))
+        with self.store.tx() as db:db.execute("DELETE FROM execution_permits")
+        self.assertTrue(replace_failed(self.store,run,when,self.rule,raw,native=native))
+        self.assertFalse(replace_failed(self.store,run,when,self.rule,raw,native=native))
+        info=daily(self.store.path,"job",self.now)
+        self.assertEqual((info["planned"],info["pending"],info["completed_decisions"]),(2,2,0))
+        self.assertEqual(links.get(run).execution_id,"exec")

@@ -8,6 +8,20 @@ from pathlib import Path
 import re,sqlite3,time
 from .native_links import Links
 
+def terminal_delivery(root,run):
+    """Both manual and automatic removal use the same delivery fence."""
+    for filename,table,query,allowed in (
+        ("inference.db","bridge_intents","SELECT status FROM bridge_intents WHERE run=?",None),
+        ("outbox.db","outbox","SELECT state FROM outbox WHERE run=?",{"mirrored","stale","operator_closed","operator_confirmed","confirmed_unmirrored"})):
+        path=root/filename
+        if path.is_symlink():return False
+        if not path.is_file():continue
+        with closing(sqlite3.connect(path.resolve().as_uri()+"?mode=ro",uri=True)) as db:
+            if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",(table,)).fetchone():continue
+            row=db.execute(query,(run,)).fetchone()
+            if row and (row[0]=="pending" if allowed is None else row[0] not in allowed):return False
+    return True
+
 def prune(home,namespace,*,now=None,get_job=None,remove_job=None,observe=None):
     if not re.fullmatch(r"[A-Za-z0-9_-]+",namespace):raise ValueError("invalid namespace")
     home=Path(home).resolve()
@@ -36,7 +50,7 @@ def prune(home,namespace,*,now=None,get_job=None,remove_job=None,observe=None):
             if not re.fullmatch(r"[0-9a-f]{64}",run) or name!="initiative-"+run:
                 result["retained"]+=1
                 continue
-            if observe(run,jid,eid)!="completed_local":
+            if not terminal_delivery(root,run) or observe(run,jid,eid)!="completed_local":
                 result["retained"]+=1
                 continue
             native=get_job(jid)
@@ -100,18 +114,12 @@ def automatic_prune(home,namespace,*,now=None,retention_days=7,get_job=None,remo
     if observe is None:
         links=Links(path)
         observe=lambda run,jid,eid:links.observe(run)
-    box=root/"outbox.db"
     for run,name,jid,eid in rows:
         with store.tx() as db:
             db.execute("INSERT OR REPLACE INTO prune_attempts VALUES (?,?)",(run,stamp))
         try:
             if not re.fullmatch(r"[0-9a-f]{64}",run) or name!="initiative-"+run:raise ValueError("identity")
-            if box.is_symlink():raise ValueError("outbox path")
-            if box.is_file():
-                with closing(sqlite3.connect(box.resolve().as_uri()+"?mode=ro",uri=True)) as db:
-                    row=db.execute("SELECT state FROM outbox WHERE run=?",(run,)).fetchone()
-                    if row and row[0] not in ("mirrored","stale","operator_closed","operator_confirmed","confirmed_unmirrored"):
-                        raise ValueError("unresolved delivery")
+            if not terminal_delivery(root,run):raise ValueError("unresolved delivery")
             if observe(run,jid,eid)!="completed_local":raise ValueError("native completion unverified")
             native=get_job(jid)
             monitor="initiative-guard-"+run+".py"

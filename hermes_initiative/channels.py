@@ -5,7 +5,7 @@ from datetime import datetime,timezone
 import hashlib,json
 from .native_activity import parse_binding,read_activity
 from .native_history import Binding,_resolve_exact,current_revision
-from .interaction import latest_user_contact,contact_counts
+from .interaction import latest_user_contact,contact_counts,observation_cache,persist_observation
 from .outbox import Outbox
 
 @dataclass(frozen=True)
@@ -64,16 +64,22 @@ def group_activity(home,channels,root,now,*,target=None,eligible=None):
         waiting=bool(db.execute("SELECT 1 FROM outbox WHERE state IN ('sending','unknown','delivered') LIMIT 1").fetchone())
     activities={b.scope:read_activity(home,b) for b in channels.lanes}
     users={}
-    with open_persistence_reader(Path(home).resolve()) as db:
-        for b in channels.lanes:
-            sid=_resolve_exact(db,b)
-            users[b.scope]=latest_user_contact(db,sid,b,previous.get(b.scope,0))
+    with box.tx() as db:
+        cached={b.scope:observation_cache(db,b.scope,activities[b.scope].revision) for b in channels.lanes}
+    missing=[b for b in channels.lanes if cached[b.scope] is None]
+    for b in channels.lanes:
+        if cached[b.scope] is not None:users[b.scope]=max(cached[b.scope],previous.get(b.scope,0))
+    if missing:
+        with open_persistence_reader(Path(home).resolve()) as db:
+            for b in missing:
+                sid=_resolve_exact(db,b)
+                users[b.scope]=latest_user_contact(db,sid,b,previous.get(b.scope,0))
     for b in channels.lanes:
         if current_revision(home,b)[1]!=activities[b.scope].revision:
             raise RuntimeError("linked conversation changed")
     with box.tx() as db:
         for scope,stamp in users.items():
-            db.execute("INSERT INTO interaction_state VALUES (?,?) ON CONFLICT(scope) DO UPDATE SET last_user_at=MAX(last_user_at,excluded.last_user_at)",(scope,stamp))
+            persist_observation(db,scope,activities[scope].revision,stamp)
         users=dict(db.execute(f"SELECT scope,last_user_at FROM interaction_state WHERE scope IN ({placeholders})",scopes))
     selected=target or choose(channels,users,eligible)
     if selected not in channels.lanes:raise PermissionError("unauthorized target")

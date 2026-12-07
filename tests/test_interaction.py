@@ -68,12 +68,18 @@ class InteractionTests(unittest.TestCase):
             reader=MagicMock()
             reader.__enter__.return_value=store
             now=datetime.fromtimestamp(stamp+20,timezone.utc)
-            with patch("persistence_assembly.open_persistence_reader",return_value=reader),patch("hermes_initiative.interaction._resolve_exact",return_value="sid"),patch("hermes_initiative.interaction.current_revision",return_value=("sid","rev")),patch("hermes_initiative.interaction.read_activity",return_value=Activity("rev")):
+            with patch("persistence_assembly.open_persistence_reader",return_value=reader),patch("hermes_initiative.interaction._resolve_exact",return_value="sid"),patch("hermes_initiative.interaction.current_revision",return_value=("sid","rev")) as revision,patch("hermes_initiative.interaction.read_activity",return_value=Activity("rev")) as base:
                 self.assertEqual(activity(root,binding,root,now).unanswered,1)
+                before=store.messages.read_transcript.call_count
+                self.assertEqual(activity(root,binding,root,now).unanswered,1)
+                self.assertEqual(store.messages.read_transcript.call_count,before)
+                revision.return_value=("sid","rev2");base.return_value=Activity("rev2")
                 store.messages.read_transcript.return_value.append(row({"gateway_input_owner":"fixture","reply_expected":True},stamp+1))
                 self.assertEqual(activity(root,binding,root,now).unanswered,0)
+                revision.return_value=("sid","rev3");base.return_value=Activity("rev3")
                 store.messages.read_transcript.return_value[-1]=row({"gateway_input_owner":"fixture","typed_ask":True},stamp+2,[{"type":"image_url"}])
                 self.assertEqual(activity(root,binding,root,now).unanswered,0)
+                self.assertAlmostEqual(activity(root,binding,root,now).last_user_at.timestamp(),stamp+2,places=5)
 
 
     def test_reset_preserves_verified_contact(self):

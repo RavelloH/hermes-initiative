@@ -37,6 +37,19 @@ def latest_user_contact(store,sid,binding,watermark=0,*,cutoff=0):
         sid=record.parent_session_id
     return best
 
+def observation_cache(db,scope,revision):
+    db.execute("""CREATE TABLE IF NOT EXISTS interaction_observations(
+        scope TEXT PRIMARY KEY,revision TEXT NOT NULL,last_user_at REAL NOT NULL)""")
+    row=db.execute("SELECT last_user_at FROM interaction_observations WHERE scope=? AND revision=?",(scope,revision)).fetchone()
+    return row[0] if row is not None else None
+
+def persist_observation(db,scope,revision,stamp):
+    db.execute("INSERT INTO interaction_state VALUES (?,?) ON CONFLICT(scope) DO UPDATE SET last_user_at=MAX(last_user_at,excluded.last_user_at)",(scope,stamp))
+    value=db.execute("SELECT last_user_at FROM interaction_state WHERE scope=?",(scope,)).fetchone()[0]
+    db.execute("""INSERT INTO interaction_observations VALUES (?,?,?)
+        ON CONFLICT(scope) DO UPDATE SET revision=excluded.revision,last_user_at=MAX(last_user_at,excluded.last_user_at)""",(scope,revision,value))
+    return value
+
 def activity(home,binding,root,now):
     base=read_activity(home,binding)
     path=Path(root)/"outbox.db"
@@ -46,17 +59,23 @@ def activity(home,binding,root,now):
         db.execute("CREATE TABLE IF NOT EXISTS interaction_state(scope TEXT PRIMARY KEY,last_user_at REAL NOT NULL)")
         previous=db.execute("SELECT last_user_at FROM interaction_state WHERE scope=?",(binding.scope,)).fetchone()
         watermark=previous[0] if previous else 0
+        cached=observation_cache(db,binding.scope,base.revision)
         sent=[r[0] for r in db.execute("SELECT confirmed_at FROM outbox WHERE scope=? AND state IN ('delivered','mirrored','operator_confirmed','confirmed_unmirrored') AND confirmed_at IS NOT NULL",(binding.scope,))]
         unresolved=db.execute("SELECT 1 FROM outbox WHERE state IN ('sending','unknown','delivered') LIMIT 1").fetchone()
     if not sent:return replace(base,waiting=bool(unresolved))
-    from persistence_assembly import open_persistence_reader
-    with open_persistence_reader(Path(home).resolve()) as store:
-        sid=_resolve_exact(store,binding)
-        last_user=latest_user_contact(store,sid,binding,watermark,cutoff=min(sent))
-    if current_revision(home,binding)!=(sid,base.revision):raise RuntimeError("activity changed")
+    # Same exact native revision: use the verified timestamp, not another
+    # complete transcript scan for every preflight/permit/delivery check.
+    if cached is None:
+        from persistence_assembly import open_persistence_reader
+        with open_persistence_reader(Path(home).resolve()) as store:
+            sid=_resolve_exact(store,binding)
+            last_user=latest_user_contact(store,sid,binding,watermark)
+        if current_revision(home,binding)!=(sid,base.revision):raise RuntimeError("activity changed")
+    else:
+        last_user=max(cached,watermark)
+        if current_revision(home,binding)[1]!=base.revision:raise RuntimeError("activity changed")
     with box.tx() as db:
-        db.execute("INSERT INTO interaction_state VALUES (?,?) ON CONFLICT(scope) DO UPDATE SET last_user_at=MAX(last_user_at,excluded.last_user_at)",(binding.scope,last_user))
-        last_user=db.execute("SELECT last_user_at FROM interaction_state WHERE scope=?",(binding.scope,)).fetchone()[0]
+        last_user=persist_observation(db,binding.scope,base.revision,last_user)
     last_sent,count,unanswered=contact_counts(sent,last_user,now)
     return replace(base,last_sent=last_sent,sent_today=count,unanswered=unanswered,waiting=bool(unresolved),
                    last_user_at=datetime.fromtimestamp(last_user,timezone.utc) if last_user else None)

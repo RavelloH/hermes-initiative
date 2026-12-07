@@ -84,6 +84,12 @@ def _tick(home,namespace,*,clock=None,rng=None):
         if state=="completed_local":
             record_completed(links,run,home,finalize_occurrence=True)
         elif state in ("failed","cancelled"):
+            if state=="failed" and defer_on_blocked:
+                from .prepermit import replace_failed
+                from cron.jobs import get_job
+                try:
+                    if replace_failed(store,run,now,rule,raw,native=get_job(links.get(run).job_id)):continue
+                except Exception:pass # retain original terminal state if evidence is unavailable
             with store.tx() as db:
                 db.execute("""UPDATE occurrences SET status=?,reason='native_terminal' WHERE status IN ('claimed','unknown')
                     AND (job,due)=(SELECT job,due FROM native_links WHERE run=?)""",(state,run))

@@ -141,3 +141,14 @@ class GuardTests(unittest.TestCase):
         path.write_text(json.dumps(cfg))
         self.assertEqual(self.check(),"paused")
         self.assertEqual(self.check(now=self.now+timedelta(seconds=60)),"allowed")
+
+    def test_configuration_changes_during_history_read(self):
+        path=self.home/"config.yaml"
+        def changing(*args):
+            cfg=json.loads(path.read_text())
+            cfg["plugins"]["entries"]["initiative"]["settings"]["inference"]["prompt"]="changed mid-read"
+            path.write_text(json.dumps(cfg))
+            return Activity("rev")
+        self.assertEqual(permit(self.home,"test",self.run,clock=lambda:self.now,activity_reader=changing),"configuration_changed")
+        with self.store.tx() as db:
+            self.assertFalse(db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='execution_permits'").fetchone())

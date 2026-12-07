@@ -88,3 +88,15 @@ class PruneTests(unittest.TestCase):
         with self.store.tx() as db:
             self.assertEqual(db.execute("SELECT count(*) FROM native_links").fetchone()[0],4)
             self.assertEqual(db.execute("SELECT count(*) FROM native_results").fetchone()[0],3)
+
+    def test_manual_prune_preserves_unresolved_delivery(self):
+        from hermes_initiative.outbox import Outbox
+        from hermes_initiative.bridge_intents import reserve_intent
+        self.seed("pending");self.seed("unknown");self.seed("safe")
+        with self.store.tx() as db:runs=dict(db.execute("SELECT job,run FROM native_links"))
+        reserve_intent(self.store,runs["pending"],{})
+        box=Outbox(self.root/"outbox.db")
+        box.prepare(runs["unknown"],"lane","rev","body",999)
+        box.begin_send(runs["unknown"],"lane","rev",1);box.uncertain(runs["unknown"])
+        self.assertEqual(self.clean(),{"removed":1,"retained":2,"missing":0})
+        self.assertEqual(self.removed,["safe"])

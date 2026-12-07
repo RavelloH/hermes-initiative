@@ -76,14 +76,26 @@ def permit(home,namespace,run,*,clock=None,activity_reader=read_activity,job_rea
         if activity.revision!=revision:return "stale"
         if policy(raw).blocked(activity,clock()):return "busy_or_cooldown"
         if not in_window():return "expired"
-        with db:
-            db.execute("CREATE TABLE IF NOT EXISTS execution_permits(run TEXT PRIMARY KEY,consumed_at REAL NOT NULL)")
-            # Check state again inside the write transaction. Never replay a consumed permit.
-            changed=db.execute("""INSERT OR IGNORE INTO execution_permits
-              SELECT l.run,? FROM native_links l JOIN occurrences o ON l.job=o.job AND l.due=o.due
-              WHERE l.run=? AND l.phase IN ('submitting','observed') AND o.status='claimed'
-              AND l.job_id=? AND l.scope=? AND l.revision=?""",(clock().timestamp(),run,jid,scope,revision)).rowcount
-        return "allowed" if changed==1 else "consumed"
+        # Serialize the final permit with stop, route changes and delivery claims.
+        # Expensive history reads above deliberately do not hold this lock.
+        from .runtime import config
+        with closing(sqlite3.connect(root/"runtime-lock.db",timeout=5,isolation_level=None)) as lock:
+            lock.execute("BEGIN IMMEDIATE")
+            try:
+                live=config(home)
+                if live!=raw:return "configuration_changed"
+                if job.startswith("inference-") and not (root/"inference-enabled").is_file():return "not_installed"
+                if max(live.get("pause_until",0),autonomous_pause(path,live,clock().timestamp(),except_run=run))>clock().timestamp():return "paused"
+                if not in_window():return "expired"
+                with db:
+                    db.execute("CREATE TABLE IF NOT EXISTS execution_permits(run TEXT PRIMARY KEY,consumed_at REAL NOT NULL)")
+                    changed=db.execute("""INSERT OR IGNORE INTO execution_permits
+                      SELECT l.run,? FROM native_links l JOIN occurrences o ON l.job=o.job AND l.due=o.due
+                      WHERE l.run=? AND l.phase IN ('submitting','observed') AND o.status='claimed'
+                      AND l.job_id=? AND l.scope=? AND l.revision=?""",(clock().timestamp(),run,jid,scope,revision)).rowcount
+                return "allowed" if changed==1 else "consumed"
+            finally:lock.rollback()
+
 
 def install_monitor(home,namespace,run,*,expected_config=None):
     home=Path(home).resolve()
