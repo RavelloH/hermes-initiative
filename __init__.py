@@ -33,15 +33,33 @@ def register(ctx):
             from .hermes_initiative.inference_cron import status
             return status(Path(__file__).parent,ctx.state.data_dir)
         return service().execute(action)
-    def slash(raw_args=""):
+    def slash(raw_args="",*,source=None,session_id=None,session_key=None,platform=None):
         try:
             words=shlex.split(raw_args)
             action=words[0] if words else "status"
+            if action in ("link","join","confirm","cancel-link","channels","unlink","primary"):
+                from .hermes_initiative.pairing import apply,source_binding
+                if len(words)!=(2 if action in ("join","confirm","unlink","primary") else 1):
+                    return "Usage: /initiative "+action+(" <code-or-channel-id>" if action in ("join","confirm","unlink","primary") else "")
+                home=Path(ctx.state.data_dir).resolve().parent.parent
+                b=source_binding(home,source,session_id,session_key,platform)
+                return json.dumps(apply(ctx,Path(__file__).parent,ctx.state.data_dir,b,action,words[1] if len(words)==2 else None),ensure_ascii=False,indent=2)
             if len(words)>1 or action not in ("status","preview","inference-status"):
                 return "Usage: /initiative [status|preview|inference-status]"
+            if action=="inference-status":
+                from .hermes_initiative.pairing import source_binding
+                from .hermes_initiative.channels import configured
+                from .hermes_initiative.runtime import config
+                home=Path(ctx.state.data_dir).resolve().parent.parent
+                raw=config(home)
+                if raw.get("binding") is not None:
+                    b=source_binding(home,source,session_id,session_key,platform)
+                    if b not in configured(raw).lanes:raise PermissionError("authorized private chat required")
             return json.dumps(query(action),ensure_ascii=False,indent=2)
+        except (ValueError,PermissionError) as exc:
+            return "Initiative: "+str(exc)
         except Exception:
-            return "Initiative status unavailable."
+            return "Initiative unavailable; check configuration before retrying."
     def manage(args,**kwargs):
         try:
             action=args.get("action","status")
@@ -50,13 +68,21 @@ def register(ctx):
                 return json.dumps(apply(ctx,Path(__file__).parent,ctx.state.data_dir,action,args.get("changes")),ensure_ascii=False)
             if action not in ("status","preview","inference-status"):
                 return json.dumps({"ok":False,"error":"read_only"})
+            if action=="inference-status":
+                from .hermes_initiative.management import binding_for_turn
+                from .hermes_initiative.channels import configured
+                from .hermes_initiative.runtime import config
+                home=Path(ctx.state.data_dir).resolve().parent.parent
+                raw=config(home)
+                if raw.get("binding") is not None and binding_for_turn(ctx,home) not in configured(raw).lanes:
+                    raise PermissionError("authorized private chat required")
             return json.dumps(query(action),ensure_ascii=False)
         except (ValueError,PermissionError) as exc:
             return json.dumps({"ok":False,"error":type(exc).__name__,"detail":str(exc)[:300]},ensure_ascii=False)
         except Exception as exc:
             return json.dumps({"ok":False,"error":"unavailable","detail":"Check inference-status before retrying; configuration may have been saved.","cause":type(exc).__name__})
     ctx.register_cli_command("initiative","Manage Initiative shadow and local inference",setup_cli,cli)
-    ctx.register_command("initiative",slash,description="Show Initiative status or preview",args_hint="[status|preview|inference-status]")
+    ctx.register_command("initiative",slash,description="Show Initiative status or preview",args_hint="[status|preview|inference-status|link|join|confirm|channels|unlink|primary|cancel-link]")
     def adjust_cadence(args,**kwargs):
         try:
             from .hermes_initiative.cadence import apply
@@ -71,6 +97,6 @@ def register(ctx):
         "parameters":{"type":"object","properties":{"action":{"type":"string","enum":["get","adjust","pause"]},"changes":{"type":"object","properties":{**{k:{"type":"integer","minimum":lo,"maximum":hi} for k,(lo,hi) in LIMITS.items()},"minutes":{"type":"integer","minimum":1,"maximum":1440}},"additionalProperties":False}},"required":["action"],"additionalProperties":False}},
         handler=adjust_cadence,description="Bounded autonomous pacing for owned Initiative Cron only",default_platforms=("cron",))
     ctx.register_tool(name="initiative_manage",toolset="initiative",schema={
-        "name":"initiative_manage","description":"Manage proactive contact for the user. When the user asks to change frequency, hours, tone, topics or enable/disable, translate the request into settings and use configure/start/stop; do not ask them to edit YAML. Use get-config first to preserve preferences. Only ordinary private chats may change settings. For an explicit user-requested channel switch, stop in the old bound chat, then rebind in the new private chat and start when asked. unbind stops and clears the current binding. Auto delivery selects the latest verified inbound contact among operator-authorized private routes; it never grants routes. Set delivery_mode to auto or fixed only on user request. enabled_toolsets is a user-approved list of narrow plugin toolsets, search, or individually named enabled MCP services; no_mcp is automatically added only if no MCP is selected. cadence_autonomy enables the separate bounded Cron pacing tool. cadence_limits contains owner-authorized integer ranges; only change these when the user explicitly requests a permission change, never on behalf of the Cron Agent. Start enables inference and may consume model quota. Delivery is experimental and disabled by default; set delivery_enabled only if the user explicitly asks to enable actual proactive messages. Report configuration separately from verified delivery. Only act on user-authorized preferences.",
+        "name":"initiative_manage","description":"Manage proactive contact for the user. When the user asks to change frequency, hours, tone, topics or enable/disable, translate the request into settings and use configure/start/stop; do not ask them to edit YAML. Use get-config first to preserve preferences. Only ordinary private chats may change settings. For linking another channel, tell the user to run /initiative link in their primary chat, /initiative join CODE in the new private chat, then /initiative confirm CODE in the primary chat. These direct commands are required; never relay codes or modify routes through model tools. /initiative channels lists linked route IDs; /initiative primary ID changes owner, /initiative unlink ID removes a secondary. unbind stops and clears the current binding only when no secondaries remain. Auto delivery selects the latest verified inbound contact among authorized private routes; it never grants routes. Set delivery_mode to auto or fixed only on user request. enabled_toolsets is a user-approved list of narrow plugin toolsets, search, or individually named enabled MCP services; no_mcp is automatically added only if no MCP is selected. cadence_autonomy enables the separate bounded Cron pacing tool. cadence_limits contains owner-authorized integer ranges; only change these when the user explicitly requests a permission change, never on behalf of the Cron Agent. Start enables inference and may consume model quota. Delivery is experimental and disabled by default; set delivery_enabled only if the user explicitly asks to enable actual proactive messages. Report configuration separately from verified delivery. Only act on user-authorized preferences.",
         "parameters":{"type":"object","properties":{"action":{"type":"string","enum":["status","preview","inference-status","get-config","configure","start","stop","rebind","unbind"]},"changes":{"type":"object","description":"Partial update for configure; minutes after midnight for start/end; UTC offset in minutes; low/high are daily opportunities, gap and cooldown in minutes. prompt is the user-approved behavior instruction. Use enabled only on explicit user request.","properties":{"enabled":{"type":"boolean"},"utc_offset_minutes":{"type":"integer"},"start":{"type":"integer"},"end":{"type":"integer"},"low":{"type":"integer"},"high":{"type":"integer"},"gap":{"type":"integer"},"cooldown_minutes":{"type":"integer"},"prompt":{"type":"string"},"delivery_enabled":{"type":"boolean"},"max_daily":{"type":"integer"},"min_gap_minutes":{"type":"integer"},"unanswered_weights":{"type":["array","null"],"items":{"type":"number"}},"defer_on_blocked":{"type":"boolean"},"delivery_mode":{"type":"string","enum":["auto","fixed"]},"context_scope":{"type":"string","enum":["channel","linked_channels"]},"autonomous_pause_max_minutes":{"type":"integer","minimum":0,"maximum":1440,"description":"Explicit owner grant for autonomous temporary pauses; zero disables."},"pause_until":{"type":"integer","minimum":0,"description":"Owner-requested temporary pause until UTC Unix timestamp, 0 clears. No change to enabled or cadence."},"cadence_autonomy":{"type":"boolean","description":"Explicit user opt-in to bounded Cron pacing adjustments; no authority over security settings."},"cadence_limits":{"type":"object","description":"User-authorized partial updates of autonomous pacing ranges [minimum, maximum]. Never change these without explicit user authorization.","properties":{k:{"type":"array","items":{"type":"integer","minimum":lo,"maximum":hi},"minItems":2,"maxItems":2} for k,(lo,hi) in LIMITS.items()},"additionalProperties":False},"enabled_toolsets":{"type":"array","items":{"type":"string"},"description":"Explicitly approved narrow plugin toolsets, search, or named enabled MCP services. Never grant tools without user authorization."}},"additionalProperties":False}},"required":["action"],"additionalProperties":False}},
         handler=manage,description="User-directed Initiative configuration and status")

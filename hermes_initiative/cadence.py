@@ -97,7 +97,10 @@ def authorized_run(ctx,home,data,raw,*,clock=time.time):
             WHERE l.job_id=?""",(e.job_id,)).fetchone()
         if not row:raise PermissionError("No owned consumed permit")
         run,name,scope,job,phase,eid,status,deadline,security=row
-        if name!=e.job_name or channels.by_scope(scope) is None or job!=job_key(tz,rule,binding) or phase not in ("submitting","observed") or eid not in (None,e.execution_id) or status!="claimed" or deadline is None or clock()>=deadline or security!=fingerprint(raw):
+        from datetime import datetime
+        from .profile_schedule import read_key
+        key=read_key(path,datetime.fromtimestamp(clock(),tz),job_key(tz,rule,binding))
+        if name!=e.job_name or channels.by_scope(scope) is None or job!=key or phase not in ("submitting","observed") or eid not in (None,e.execution_id) or status!="claimed" or deadline is None or clock()>=deadline or security!=fingerprint(raw):
             raise PermissionError("Execution no longer authorized")
     attempts=list_executions(job_id=e.job_id,limit=2)
     native=get_execution(e.execution_id)

@@ -62,7 +62,9 @@ def status(root,data):
         if raw.get("binding") is not None:
             from .runtime import job_key
             from .diagnostics import daily
-            result["today"]=daily(path,job_key(tz,rule,parse_binding(raw["binding"])),now)
+            from .profile_schedule import read_key
+            try:result["today"]=daily(path,read_key(path,now,job_key(tz,rule,parse_binding(raw["binding"]))),now)
+            except RuntimeError:result["today_error"]="ambiguous_legacy_plan"
         with closing(sqlite3.connect(path.resolve().as_uri()+"?mode=ro",uri=True)) as db:
             if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='bridge_intents'").fetchone():
                 result["delivery_decisions"]=dict(db.execute("SELECT status,count(*) FROM bridge_intents GROUP BY status"))

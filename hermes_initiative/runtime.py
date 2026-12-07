@@ -66,7 +66,9 @@ def _tick(home,namespace,*,clock=None,rng=None):
     root.mkdir(parents=True,exist_ok=True)
     store=Store(root/"inference.db")
     links=Links(store.path)
-    key=job_key(tz,rule,binding)
+    from .profile_schedule import ensure_key
+    try:key=ensure_key(store,now)
+    except RuntimeError:return {"status":"ambiguous_legacy_plan"}
     # Never resume old attempts after a restart; only reconcile native evidence.
     with store.tx() as db:
         stamp=int(now.timestamp())
@@ -85,14 +87,7 @@ def _tick(home,namespace,*,clock=None,rng=None):
             with store.tx() as db:
                 db.execute("""UPDATE occurrences SET status=?,reason='native_terminal' WHERE status IN ('claimed','unknown')
                     AND (job,due)=(SELECT job,due FROM native_links WHERE run=?)""",(state,run))
-    # Upgrade without resampling the same day's existing opportunities.
-    legacy="inference-"+hashlib.sha256(repr((tz,rule,binding)).encode()).hexdigest()[:24]
-    day=now.date().isoformat()
-    base=int(now.replace(hour=0,minute=0,second=0,microsecond=0).timestamp())
-    with store.tx() as db:
-        if legacy!=key and db.execute("SELECT 1 FROM plans WHERE job=? AND day=?",(legacy,day)).fetchone():
-            if db.execute("INSERT OR IGNORE INTO plans VALUES (?,?)",(key,day)).rowcount:
-                db.execute("UPDATE occurrences SET job=? WHERE job=? AND status='scheduled' AND due>=? AND due<?",(key,legacy,base,base+86400))
+    # Existing daily plan is adopted in place; no native run identity moves.
     store.ensure_day(key,now,rule,rng)
     # Maintenance is local and bounded; it cannot block scheduling if native
     # APIs are temporarily unavailable. Caller already holds runtime lock.

@@ -46,7 +46,8 @@ def permit(home,namespace,run,*,clock=None,activity_reader=read_activity,job_rea
             from .shadow import settings
             from .runtime import job_key
             _,tz,rule=settings(raw)
-            if job_key(tz,rule,binding)!=job:return "configuration_changed"
+            from .profile_schedule import read_key
+            if read_key(path,clock().astimezone(tz),job_key(tz,rule,binding))!=job:return "configuration_changed"
         from .toolsets import effective_toolsets
         expected_toolsets=effective_toolsets(raw,cfg)
         if job_reader is not None:

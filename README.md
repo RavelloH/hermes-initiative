@@ -63,9 +63,10 @@ conversation. No manual chat-ID entry is required for this path.
 > two opportunities a day, between noon and 10 PM.”
 
 To pause, say “Stop proactive conversations.” Auto delivery can use the
-last active eligible private route among explicitly operator-linked channels;
-existing fixed configurations retain their destination. See [Configuration](docs/configuration.md)
-for linked channel setup and legacy rebinding.
+last active eligible private route among explicitly linked channels;
+existing fixed configurations retain their destination. Use the direct
+`/initiative link`, `join`, and `confirm` flow to link private channels. See
+[Configuration](docs/configuration.md) for details.
 You can also explicitly approve optional response-preparation plugins,
 such as a sticker toolset, narrow web search, or a named MCP service, in natural language.
 Optional pacing autonomy with owner-configurable limits lets Initiative adapt future contact frequency

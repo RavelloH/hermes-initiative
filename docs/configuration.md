@@ -88,12 +88,31 @@ Do not enable live delivery on an unvalidated runtime or production account.
 
 ### Switching and linking channels
 
-For a new configuration created through management, delivery defaults to
-`auto`. Existing single-route configurations without `delivery_mode` keep
-their fixed destination. Switch to `auto` explicitly to opt in to automatic
-routing. For now, the operator must establish the additional private
-conversations and verify that their actual users are the same person before
-adding their exact identities to `linked_channels`:
+New configurations created through management default to `auto`.
+Existing single-route configurations without `delivery_mode` remain fixed.
+To link a second established private conversation belonging to the same
+person, use direct Hermes slash commands:
+
+1. In the primary private chat, run `/initiative link`.
+2. In the new private chat, run the returned `/initiative join CODE`.
+3. In the original primary chat, run the confirmation command returned in
+   the new chat: `/initiative confirm CODE`.
+
+The two codes are independent, single-use, and expire after ten minutes
+from the original invitation. Only the primary owner may approve a link.
+The candidate must already have a real, exact private Hermes session.
+Configuration changes invalidate invitations; `/initiative cancel-link`
+cancels the active invitation. Do not share pairing codes with other people
+or paste them into model prompts. The normal Agent can explain these steps
+but cannot perform the pairing through its management tool.
+
+Use `/initiative channels` in the primary chat to list opaque channel IDs.
+`/initiative unlink ID` removes a secondary. `/initiative primary ID` promotes
+a linked route to primary (management owner and fixed delivery destination)
+while retaining the former primary as a secondary. These changes revoke
+pending runs and preserve the current enablement and schedule. A stopped
+Initiative does not authorize an unrelated chat to rebind. Operators may
+still edit the exact private bindings directly:
 
 ```yaml
 delivery_mode: auto
@@ -110,37 +129,36 @@ linked_channels:
     session_key: "EXACT_SECONDARY_SESSION_KEY"
 ```
 
-The primary route remains the sole management owner; linking does not grant
-the secondary chat configuration privileges. There is no automatic identity
-matching by platform or username. The registry is operator-only in this
-release slice. Use the same profile and private conversations only.
-Changing the registry revokes previously authorized runs via the security
-fingerprint. Unresolved delivery anywhere in the profile blocks further
-group contact rather than allowing a cross-channel resend.
+Linking does not grant secondary management privileges. There is no automatic
+identity matching by username or platform. All linked conversations must
+belong to the same person. Unresolved delivery anywhere in the profile
+blocks further contact instead of permitting cross-channel replay.
 
-The scheduler is shared across the linked routes and is keyed by the primary
-binding, not the currently selected destination. Before inference, auto mode
-ranks exact authorized routes by verified inbound user timestamps, using
-Gateway route proofs no older than 120 seconds when live delivery is enabled.
-No eligible route means no inference. The selected route and the group
-revision are frozen for that run. Changes on any linked route invalidate
-the execution or delivery, even when the target itself has not changed.
-The Gateway revalidates exact ownership, admissibility and adapter identity
-immediately before sending. No post-generation channel switch or replay
-is allowed. If a linked route cannot be read safely, the group defers
-rather than treating that route as inactive.
+The scheduler uses a profile-scoped daily identity independent of primary
+or delivery route. On upgrade, a unique existing daily plan is adopted in
+place, preserving native run identities and the sampled budget. If several
+legacy plans exist for the same local day, scheduling fails closed for that
+day instead of resampling; the next day can use a new profile plan.
+New days use the stable profile schedule key. Changes to the primary or
+delivery mode do not create another daily budget.
+
+Before inference, auto mode ranks exact authorized routes by verified inbound
+user timestamps, with Gateway route proofs no older than 120 seconds when
+live delivery is enabled. No eligible route means no inference. The target
+and group revision are frozen for that run. Changes on any linked route
+invalidate execution or delivery. The Gateway revalidates ownership,
+admissibility and adapter identity before sending. No post-generation
+channel switch or replay is permitted. An unreadable linked route defers
+the group rather than silently treating that route as inactive.
 
 Set `context_scope: channel` for target-only history; linked activity still
 controls the shared cooldown, contact counts and stale checks. History is
-bounded, chronological and follows same-route reset ancestry, never
-arbitrary forks or unrelated private chats.
+bounded, chronological and follows same-route reset ancestry, not arbitrary
+forks or unrelated private chats.
 
-For a legacy single-route move, stop Initiative in its current bound chat,
-then ask the Agent in an established private chat to `rebind`. Rebinding
-preserves preferences but leaves inference stopped until explicitly started.
-`unbind` stops and clears the route. Remove all linked routes as an operator
-before changing or clearing the primary. Already-started network sends
-cannot be recalled. This assumes one owner per Hermes profile.
+Only the primary owner may unbind, and only after removing all secondaries.
+Unbind stops and clears the route; it relinquishes the binding. This assumes
+one owner per Hermes profile. Already-started network sends cannot be recalled.
 
 ### Optional tools
 
@@ -280,7 +298,7 @@ values, while already claimed runs retain their original window and
 pacing policy. The security fingerprint excludes only the eight pacing
 fields; security changes and explicit operator revocation still fence
 old intents. All normal Agent configuration changes revoke pending runs.
-The stable schedule key depends on timezone and the primary owner route, not pacing or the automatically selected delivery route.
+The stable schedule key is profile-scoped; each existing legacy day retains its original key to preserve execution identities.
 
 The Cron prompt includes a bounded interaction snapshot: local time,
 confirmed contacts today, prospective next contact number, daily cap,
@@ -352,7 +370,7 @@ local decisions are recorded separately.
 To pause temporarily, configure `pause_until` as an absolute UTC Unix timestamp
 in seconds, or 0 to clear. Expiry automatically restores eligibility without
 changing the long-term cadence or granting permission. A normal Agent may
-set this only on the owner's request. Cron autonomous pause is not yet exposed.
+set this only on the owner's request. Autonomous pauses use the separately authorized grant described below.
 
 `hermes initiative inference-status` (or the equivalent management tool)
 reports today's planned, pending and claimed opportunities, locally completed
