@@ -132,3 +132,12 @@ class GuardTests(unittest.TestCase):
         raw["linked_channels"]=[]
         path.write_text(json.dumps(cfg))
         self.assertEqual(self.check(),"identity")
+
+    def test_owner_pause_denies_permit_and_expires(self):
+        path=self.home/"config.yaml"
+        cfg=json.loads(path.read_text())
+        raw=cfg["plugins"]["entries"]["initiative"]["settings"]["inference"]
+        raw["pause_until"]=int(self.now.timestamp()+60)
+        path.write_text(json.dumps(cfg))
+        self.assertEqual(self.check(),"paused")
+        self.assertEqual(self.check(now=self.now+timedelta(seconds=60)),"allowed")

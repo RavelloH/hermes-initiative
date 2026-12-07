@@ -12,7 +12,7 @@ from .core import Policy
 from datetime import timedelta
 import hashlib,json
 
-EDITABLE={"enabled","utc_offset_minutes","start","end","low","high","gap","prompt","cooldown_minutes","delivery_enabled","max_daily","min_gap_minutes","unanswered_weights","enabled_toolsets","cadence_autonomy","cadence_limits","defer_on_blocked","delivery_mode","context_scope"}
+EDITABLE={"enabled","utc_offset_minutes","start","end","low","high","gap","prompt","cooldown_minutes","delivery_enabled","max_daily","min_gap_minutes","unanswered_weights","enabled_toolsets","cadence_autonomy","cadence_limits","defer_on_blocked","delivery_mode","context_scope","pause_until"}
 
 def policy(raw):
     if type(raw.get("defer_on_blocked",True)) is not bool:raise ValueError("defer_on_blocked must be boolean")

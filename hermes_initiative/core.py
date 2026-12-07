@@ -33,6 +33,8 @@ class Message:
     kind: str = "chat"
     platform: str | None = None
     timestamp: float | None = None
+    message_id: str | None = None
+    origin_scope: str | None = None
 
 def project(messages, scope, max_messages=40, max_bytes=8192):
     # Strict allowlist; adapter must verify actual visibility and scope.
@@ -102,6 +104,8 @@ class Store:
                 db.execute('ALTER TABLE occurrences ADD COLUMN defer_count INTEGER NOT NULL DEFAULT 0')
             if 'postpone_count' not in columns:
                 db.execute('ALTER TABLE occurrences ADD COLUMN postpone_count INTEGER NOT NULL DEFAULT 0')
+            if 'replacement_due' not in columns:
+                db.execute('ALTER TABLE occurrences ADD COLUMN replacement_due INTEGER')
             if 'hook_reason' not in columns:
                 db.execute('ALTER TABLE occurrences ADD COLUMN hook_reason TEXT')
             # Legacy plans have no window metadata; fail closed, never replay.
@@ -130,12 +134,12 @@ class Store:
                     db.execute('INSERT INTO occurrences(job,due,window_end) VALUES (?,?,?)',(job,int((base+timedelta(minutes=minute)).timestamp()),int((base+timedelta(minutes=rule.end)).timestamp())))
             return [r[0] for r in db.execute("SELECT due FROM occurrences WHERE job=? AND due>=? AND due<? ORDER BY due",(job,int(base.timestamp()),int((base+timedelta(days=1)).timestamp())))]
 
-    def _postpone_scheduled(self,db,job,due,end,now,rule,reason,a,policy):
+    def _postpone_scheduled(self,db,job,due,end,now,rule,reason,a,policy,*,not_before=None):
         # No claim/native job exists yet. Move only the pending occurrence.
         # Keep a minute of retry backoff and all configured sampling gaps.
         import math
         stamp=now.timestamp()
-        earliest=stamp+60
+        earliest=max(stamp+60,not_before or 0)
         if reason=="cooldown" and a.last_chat:
             earliest=max(earliest,(a.last_chat+policy.cooldown).timestamp())
         if reason=="min_gap" and a.last_sent:
@@ -143,10 +147,15 @@ class Store:
         base=int(now.replace(hour=0,minute=0,second=0,microsecond=0).timestamp())
         end=min(end,base+rule.end*60,base+86400)
         rows=db.execute("SELECT due,status FROM occurrences WHERE job=? AND due>=? AND due<? AND due<>?",(job,base,base+86400,due)).fetchall()
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='native_links'").fetchone():
+            if db.execute("SELECT 1 FROM native_links l JOIN occurrences o ON o.job=l.job AND o.due=l.due WHERE o.job=? AND o.status='scheduled' LIMIT 1",(job,)).fetchone():
+                raise RuntimeError("scheduled occurrence already has a native identity")
         occupied={t for t,_ in rows}
         anchors=[t for t,status in rows if status!="skipped"]
         candidates=(t for t in range(math.ceil(earliest/60)*60,end,60) if t not in occupied and all(abs(t-x)>=rule.gap*60 for x in anchors))
         next_due=next(candidates,None)
+        if not_before is not None and any(status=="scheduled" and t<earliest for t,status in rows):
+            next_due=None
         if next_due is None:
             # Try packing the entire still-pending suffix instead of losing a
             # decision merely because an existing random slot blocks its gap.
@@ -159,19 +168,49 @@ class Store:
                 if slots and t-slots[-1]<rule.gap*60:continue
                 slots.append(t)
                 if len(slots)==len(pending):break
-            if len(slots)==len(pending):
+            if slots:
                 # Scheduled rows have no native run identity yet. Move through
                 # disjoint temporary keys in the same transaction.
+                # Preserve the maximum feasible count, even if the full
+                # budget no longer fits. Keep the dropped slots as explicit
+                # unfulfilled records (not model decisions).
                 for i,t in enumerate(pending):
                     db.execute("UPDATE occurrences SET due=? WHERE job=? AND due=? AND status='scheduled'",(-i-1,job,t))
                 for i,t in enumerate(slots):
                     db.execute("UPDATE occurrences SET due=?,reason=?,postpone_count=postpone_count+1 WHERE job=? AND due=?",(t,"deferred:"+reason if i==0 else "repacked",job,-i-1))
+                occupied_now=reserved|set(slots)
+                for i in range(len(slots),len(pending)):
+                    old=pending[i]
+                    # If repacking used the original timestamp, keep this
+                    # terminal bookkeeping record at an unused same-day second.
+                    if old in occupied_now:
+                        old=next(t for t in range(base,base+86400) if t not in occupied_now)
+                    occupied_now.add(old)
+                    db.execute("UPDATE occurrences SET due=?,status='skipped',reason=? WHERE job=? AND due=?",(old,"defer_no_window:"+reason,job,-i-1))
                 return {"wakeAgent":False,"reason":"deferred","blocked_by":reason,"next_due":slots[0]}
             # No replacement fits the remaining window; don't violate bounds.
             db.execute("UPDATE occurrences SET status='skipped',reason=? WHERE job=? AND due=?",("defer_no_window:"+reason,job,due))
             return {"wakeAgent":False,"reason":"defer_no_window","blocked_by":reason}
         db.execute("UPDATE occurrences SET due=?,reason=?,postpone_count=postpone_count+1 WHERE job=? AND due=? AND status='scheduled'",(next_due,"deferred:"+reason,job,due))
         return {"wakeAgent":False,"reason":"deferred","blocked_by":reason,"next_due":next_due}
+
+    def postpone_due(self,job,now,rule,reason,policy,*,not_before=None,claimed_due=None):
+        """Only unstarted opportunities can move. Never move a native identity."""
+        stamp=int(now.timestamp())
+        with self.tx() as db:
+            db.execute("UPDATE occurrences SET status='skipped',reason='expired' WHERE job=? AND status='scheduled' AND window_end<=?",(job,stamp))
+            if claimed_due is not None:
+                if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='native_links'").fetchone() and db.execute("SELECT 1 FROM native_links WHERE job=? AND due=?",(job,claimed_due)).fetchone():
+                    raise RuntimeError("native intent already exists")
+                changed=db.execute("UPDATE occurrences SET status='scheduled',deadline=NULL WHERE job=? AND due=? AND status='claimed'",(job,claimed_due)).rowcount
+                if changed!=1:raise RuntimeError("not claimed")
+            if claimed_due is not None:
+                row=db.execute("SELECT due,window_end FROM occurrences WHERE job=? AND due=? AND status='scheduled'",(job,claimed_due)).fetchone()
+            else:
+                row=db.execute("SELECT due,window_end FROM occurrences WHERE job=? AND status='scheduled' AND due<=? ORDER BY due LIMIT 1",(job,stamp)).fetchone()
+            if not row:return {"status":"not_due","wakeAgent":False}
+            result=self._postpone_scheduled(db,job,*row,now,rule,reason,Activity("deferred"),policy,not_before=not_before)
+            return {**result,"status":result["reason"]}
 
     def gate(self,job,now,a,policy,rng,grace=3600,run_timeout=None,*,defer_rule=None):
         if now.tzinfo is None or grace<0 or (run_timeout is not None and (type(run_timeout) is not int or run_timeout<1)): raise ValueError('invalid time or grace')
@@ -240,8 +279,8 @@ class Store:
                     new_due=rng.choice(candidates)
                     db.execute("INSERT INTO occurrences(job,due,window_end,defer_count) VALUES (?,?,?,?)",(job,new_due,end,count+1))
                     finish=None
-            db.execute("UPDATE occurrences SET status='skipped',reason=?,hook_reason=? WHERE job=? AND due=?",
-                       (prefix+(":"+finish if finish else ""),"defer:"+reason,job,due))
+            db.execute("UPDATE occurrences SET status='skipped',reason=?,hook_reason=?,replacement_due=? WHERE job=? AND due=?",
+                       (prefix+(":"+finish if finish else ""),"defer:"+reason,new_due,job,due))
             return {"status":finish or "deferred_by_hook","next_due":new_due}
 
     def finish(self,job,due,status):

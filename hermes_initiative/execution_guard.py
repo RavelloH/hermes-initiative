@@ -34,6 +34,7 @@ def permit(home,namespace,run,*,clock=None,activity_reader=read_activity,job_rea
     if root.resolve().parent!=(home/"plugin-data").resolve() or not path.is_file() or path.is_symlink():
         return "missing"
     clock=clock or (lambda:datetime.now(timezone.utc))
+    if raw.get("pause_until",0)>clock().timestamp():return "paused"
     with closing(sqlite3.connect(path.resolve().as_uri()+"?mode=rw",uri=True,timeout=5)) as db:
         row=db.execute("""SELECT l.scope,l.revision,l.phase,l.job_id,o.status,o.due,o.deadline,o.window_end,l.job,l.name
           FROM native_links l JOIN occurrences o ON l.job=o.job AND l.due=o.due WHERE l.run=?""",(run,)).fetchone()

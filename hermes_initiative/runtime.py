@@ -97,19 +97,27 @@ def _tick(home,namespace,*,clock=None,rng=None):
     with store.tx() as db:
         if not db.execute("SELECT 1 FROM occurrences WHERE job=? AND status='scheduled' AND due BETWEEN ? AND ? LIMIT 1",(key,0 if defer_on_blocked else stamp-59,stamp)).fetchone():
             return {"status":"not_due"}
+    def blocked(reason,not_before=None):
+        if defer_on_blocked:
+            return store.postpone_due(key,clock().astimezone(tz),rule,reason,policy(raw),not_before=not_before)
+        return {"status":reason}
+    if raw.get("pause_until",0)>clock().timestamp():
+        return blocked("paused",raw["pause_until"])
     from .compat import require_inference
-    require_inference(bool(raw.get("delivery_enabled")))
+    try:require_inference(bool(raw.get("delivery_enabled")))
+    except Exception:return blocked("runtime_unavailable")
     from .toolsets import effective_toolsets
     from ruamel.yaml import YAML
     toolsets=effective_toolsets(raw,YAML(typ="safe",pure=True).load((home/"config.yaml").read_text(encoding="utf-8-sig")) or {})
     # Prevent another job configuration from overlapping an in-flight claim.
     with store.tx() as db:
-        if db.execute("SELECT 1 FROM occurrences WHERE status='claimed' LIMIT 1").fetchone():
-            return {"status":"inflight"}
+        inflight=bool(db.execute("SELECT 1 FROM occurrences WHERE status='claimed' LIMIT 1").fetchone())
+        unresolved=False
         if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='execution_permits'").fetchone():
-            if db.execute("""SELECT 1 FROM occurrences o JOIN native_links l ON l.job=o.job AND l.due=o.due
-                  JOIN execution_permits p ON p.run=l.run WHERE o.status='unknown' LIMIT 1""").fetchone():
-                return {"status":"unresolved_inflight"}
+            unresolved=bool(db.execute("""SELECT 1 FROM occurrences o JOIN native_links l ON l.job=o.job AND l.due=o.due
+                  JOIN execution_permits p ON p.run=l.run WHERE o.status='unknown' LIMIT 1""").fetchone())
+    if inflight:return blocked("inflight")
+    if unresolved:return blocked("unresolved_inflight")
     def read_live_activity():
         if raw.get("delivery_enabled"):
             from .interaction import activity as contact_activity
@@ -121,24 +129,29 @@ def _tick(home,namespace,*,clock=None,rng=None):
             eligible=None
             if raw.get("delivery_enabled"):
                 eligible=available_scopes(store,fingerprint(raw),clock().timestamp())
-                if not eligible:return {"status":"channel_unavailable"}
+                if not eligible:return blocked("channel_unavailable")
             group=group_activity(home,channels,root,clock().astimezone(tz),eligible=eligible)
             binding=group.target
             activity=group.activity
         else:activity=read_live_activity()
-    except Exception:return {"status":"activity_unavailable"}
-    from .dispatch import dispatch
+    except Exception:return blocked("activity_unavailable")
+    from .dispatch import dispatch,BeforeSubmission
     def read_messages():
         messages=linked_history(home,channels,binding)
         if current_revision(home,binding)[1]!=activity.revision:raise RuntimeError("stale snapshot")
         return messages
     def submit(request):
         # Check live configuration and activity again before arming.
-        if config(home)!=raw:raise RuntimeError("stale configuration")
-        if group is not None:
-            latest=group_activity(home,channels,root,clock().astimezone(tz),target=binding)
-            if latest.revision!=group.revision:raise RuntimeError("stale linked activity")
-        elif read_live_activity().revision!=activity.revision:raise RuntimeError("stale activity")
+        try:
+            if config(home)!=raw:raise RuntimeError("stale configuration")
+            if group is not None:
+                latest=group_activity(home,channels,root,clock().astimezone(tz),target=binding)
+                if latest.revision!=group.revision or policy(raw).blocked(latest.activity,clock()):raise RuntimeError("stale linked activity")
+            else:
+                latest=read_live_activity()
+                if latest.revision!=activity.revision or policy(raw).blocked(latest,clock()):raise RuntimeError("stale activity")
+        except Exception as exc:
+            raise BeforeSubmission("activity or configuration changed before registration") from exc
         def guard(run):
             from .cadence import freeze
             freeze(store,run,raw)
@@ -150,4 +163,7 @@ def _tick(home,namespace,*,clock=None,rng=None):
         a=arm_once(links,request,clock=clock,guard=guard)
         if a is None:raise RuntimeError("not armed")
     from .gate_hook import settings as hook_settings
-    return dispatch(store,key,now,activity,policy(raw),rng,binding.scope,read_messages,submit,grace=59,run_timeout=300,prompt=raw.get("prompt",""),toolsets=toolsets,target_platform=binding.source,gate_hook=hook_settings(raw),rule=rule,clock=clock,defer_on_blocked=defer_on_blocked)
+    from .recent_contacts import read_recent
+    def read_contacts():
+        return read_recent(root/"outbox.db",channels.lanes if channels.context_scope=="linked_channels" else (binding,),activity.last_user_at)
+    return dispatch(store,key,now,activity,policy(raw),rng,binding.scope,read_messages,submit,grace=59,run_timeout=300,prompt=raw.get("prompt",""),toolsets=toolsets,target_platform=binding.source,gate_hook=hook_settings(raw),rule=rule,clock=clock,defer_on_blocked=defer_on_blocked,read_contacts=read_contacts)

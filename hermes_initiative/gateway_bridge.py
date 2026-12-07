@@ -58,6 +58,7 @@ async def process(owner,home,root,*,clock=None):
     if not (root/"inference.db").is_file():return "no_runs"
     if not owner._plugin_injection_accepting() or getattr(owner.config,"multiplex_profiles",False):return "gateway_unavailable"
     clock=clock or (lambda:datetime.now(timezone.utc))
+    if raw.get("pause_until",0)>clock().timestamp():return "paused"
     from .channels import configured,enabled as group_enabled,group_activity,verify,publish_availability
     channels=configured(raw)
     store=Store(root/"inference.db")

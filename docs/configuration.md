@@ -70,7 +70,8 @@ Do not enable live delivery on an unvalidated runtime or production account.
 | max_daily | Maximum confirmed contacts per local day (1–24) |
 | min_gap_minutes | Minimum interval between confirmed contacts |
 | unanswered_weights | Optional legacy probability per consecutive unanswered contact; final weight must be 0. Omit or set null to let the Agent decide |
-| defer_on_blocked | Default true: preserve pending opportunities blocked by activity, cooldown, minimum gap or missed ticks where feasible |
+| defer_on_blocked | Default true: preserve pending opportunities blocked by activity, cooldown, minimum gap, temporary pause, unavailable runtime/channel, or safe pre-registration failures where feasible |
+| pause_until | Optional owner-set UTC Unix seconds; 0 clears. Temporarily suppresses new decisions and delivery, without changing long-term schedule or enablement. |
 | utc_offset_minutes | Fixed offset from UTC; no automatic daylight-saving adjustment |
 | start / end | Active window, minutes after midnight |
 | low / high | Minimum and maximum daily sampled opportunities, not guaranteed messages |
@@ -336,3 +337,37 @@ Unknown executions and orphan scripts require manual review.
 
 `/initiative inference-status` and the status actions report aggregate
 statistics. Missing provider usage is reported as unknown, not zero.
+
+
+### Daily opportunity accounting and temporary pauses
+
+The sampled daily budget is a target for decision opportunities, not a
+guarantee of external messages. The checker postpones temporary pre-inference
+blocks without invoking the model; it can repack pending slots to preserve the
+maximum feasible number inside the same active window. No missed budget rolls
+over to tomorrow. If a registration may already exist, it is never
+automatically retried. Explicit policy skips, model silence and completed
+local decisions are recorded separately.
+
+To pause temporarily, configure `pause_until` as an absolute UTC Unix timestamp
+in seconds, or 0 to clear. Expiry automatically restores eligibility without
+changing the long-term cadence or granting permission. A normal Agent may
+set this only on the owner's request. Cron autonomous pause is not yet exposed.
+
+`hermes initiative inference-status` (or the equivalent management tool)
+reports today's planned, pending and claimed opportunities, locally completed
+decisions, consumed execution permits, policy skips, terminal incomplete
+opportunities, postponement count, next due time and recent delivery states.
+A consumed permit is not proof that a model call completed. Cached channel
+activity and candidate platform are reported separately; they are not a live
+Gateway authorization. No status query calls a model.
+
+### Recent proactive context
+
+Up to 10 confirmed contacts and 4096 UTF-8 bytes of verified receipt text
+are included separately from the 40-message/8192-byte chat projection.
+Unconfirmed sends and raw generated attachment paths are not included.
+An exact route + receipt message ID removes a duplicate from chat history;
+matching text alone never removes a message. Media-only contacts are marked
+without exposing attachment payloads. The field `user_contact_after` denotes
+observed subsequent user interaction, not a semantic reply to that message.

@@ -10,7 +10,7 @@ def setup_cli(parser):
     parser.add_argument("action",nargs="?",default="status",choices=["status","preview","tick","shadow-install","shadow-remove","inference-status","inference-install","inference-remove","inference-prune","doctor"])
 
 def settings(raw):
-    if not isinstance(raw,dict) or set(raw)-{"enabled","utc_offset_minutes","start","end","low","high","gap","binding","prompt","cooldown_minutes","delivery_enabled","max_daily","min_gap_minutes","unanswered_weights","enabled_toolsets","cadence_autonomy","cadence_limits","gate_hook","defer_on_blocked","delivery_mode","linked_channels","context_scope"}:
+    if not isinstance(raw,dict) or set(raw)-{"enabled","utc_offset_minutes","start","end","low","high","gap","binding","prompt","cooldown_minutes","delivery_enabled","max_daily","min_gap_minutes","unanswered_weights","enabled_toolsets","cadence_autonomy","cadence_limits","gate_hook","defer_on_blocked","delivery_mode","linked_channels","context_scope","pause_until"}:
         raise ValueError("invalid shadow settings")
     enabled=raw.get("enabled",False)
     offset=raw.get("utc_offset_minutes",480)
@@ -32,6 +32,8 @@ def settings(raw):
     elif raw.get("linked_channels"):
         raise ValueError("linked channels require a primary binding")
     if type(raw.get("defer_on_blocked",True)) is not bool:raise ValueError("invalid defer_on_blocked")
+    pause=raw.get("pause_until",0)
+    if type(pause) is not int or not 0<=pause<=253402300799:raise ValueError("invalid pause_until: UTC epoch seconds, 0 clears")
     return enabled,timezone(timedelta(minutes=offset)),Daily(**vals)
 
 class Shadow:

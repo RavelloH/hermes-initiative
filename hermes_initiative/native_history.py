@@ -134,7 +134,7 @@ def linked_history(home,channels,target,*,scan_limit=200,max_messages=40):
                     ident=(row.role,row.platform_message_id) if row.platform_message_id else (row.role,getattr(row,"message_uid",None))
                     if ident[1] and ident in seen_messages:continue
                     if ident[1]:seen_messages.add(ident)
-                    result.append(Message(row.role,row.content,target.scope,True,platform=b.source,timestamp=row.timestamp))
+                    result.append(Message(row.role,row.content,target.scope,True,platform=b.source,timestamp=row.timestamp,message_id=row.platform_message_id,origin_scope=b.scope))
                     count+=1
                     if count>=max_messages:break
                 if count>=max_messages:break

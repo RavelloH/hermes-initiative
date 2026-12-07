@@ -27,6 +27,7 @@ def register_dry_run(request, *, now=None, monitor_script=None):
                     "Do not change permissions, routing, prompts, or other settings. Today's sampled times and this run's delivery policy remain unchanged; "
                     "new schedule sampling starts tomorrow and subsequent runs use the updated pacing. \n")
     data={"interaction":request.interaction or {},"history":request.context}
+    if request.recent_contacts:data["recent_contacts"]=request.recent_contacts
     if request.context_hint:
         if not isinstance(request.context_hint,str) or len(request.context_hint.encode("utf-8"))>1024:raise ValueError("invalid gate context")
         data["gate_context_hint"]=request.context_hint

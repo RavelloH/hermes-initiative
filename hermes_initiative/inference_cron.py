@@ -42,6 +42,10 @@ def status(root,data):
     result["delivery_mode"]=raw.get("delivery_mode","fixed")
     result["linked_platforms"]=[x.get("source") for x in raw.get("linked_channels",[])]
     result["cadence_autonomy"]=raw.get("cadence_autonomy",False)
+    from datetime import datetime,timezone
+    now=datetime.now(timezone.utc).astimezone(tz)
+    pause=raw.get("pause_until",0)
+    result["pause_until"]=datetime.fromtimestamp(pause,tz).isoformat() if pause>now.timestamp() else None
     try:result["enabled_toolsets"]=effective_toolsets(raw,YAML(typ="safe",pure=True).load((home/"config.yaml").read_text(encoding="utf-8-sig")) or {})
     except ValueError as exc:result["toolset_error"]=str(exc)
     path=data/"inference.db"
@@ -49,6 +53,10 @@ def status(root,data):
         with closing(sqlite3.connect(path.resolve().as_uri()+"?mode=ro",uri=True)) as db:
             result["counts"]=dict(db.execute("SELECT status,count(*) FROM occurrences GROUP BY status"))
         result["usage"]=totals(path)
+        if raw.get("binding") is not None:
+            from .runtime import job_key
+            from .diagnostics import daily
+            result["today"]=daily(path,job_key(tz,rule,parse_binding(raw["binding"])),now)
         with closing(sqlite3.connect(path.resolve().as_uri()+"?mode=ro",uri=True)) as db:
             if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='bridge_intents'").fetchone():
                 result["delivery_decisions"]=dict(db.execute("SELECT status,count(*) FROM bridge_intents GROUP BY status"))
@@ -56,6 +64,19 @@ def status(root,data):
     if box.is_file():
         with closing(sqlite3.connect(box.resolve().as_uri()+"?mode=ro",uri=True)) as db:
             result["outbox"]=dict(db.execute("SELECT state,count(*) FROM outbox GROUP BY state"))
+    if raw.get("binding") is not None:
+        from .channels import configured,enabled as group_enabled
+        from .diagnostics import contacts
+        from .management import fingerprint
+        eligible=None
+        if raw.get("delivery_enabled") and group_enabled(raw):
+            eligible=set()
+            if path.is_file():
+                with closing(sqlite3.connect(path.resolve().as_uri()+"?mode=ro",uri=True)) as db:
+                    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='channel_availability'").fetchone():
+                        stamp=now.timestamp()
+                        eligible={r[0] for r in db.execute("SELECT scope FROM channel_availability WHERE security_hash=? AND checked_at BETWEEN ? AND ?",(fingerprint(raw),stamp-120,stamp))}
+        result["interaction"]=contacts(box,configured(raw),now,eligible)
     return result
 
 def manage(action,root,data):
