@@ -104,6 +104,7 @@ For an operator-managed Shadow Mode, set `shadow.enabled: true` under
 `hermes initiative shadow-remove`.
 
 For manual Inference configuration, see [Configuration](docs/configuration.md).
+For beta.7 upgrades, see [beta.8 upgrade and acceptance notes](docs/upgrade-beta8.md).
 
 To uninstall, stop both checkers and disable their settings before removing
 the plugin. Already-running inference may finish.
