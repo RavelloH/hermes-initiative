@@ -31,8 +31,8 @@ Tell your Agent how you want it to reach out. It manages Initiative for you.
 **Your Agent, your preferences.** Set the frequency, hours, conversation
 style and topics in natural language, without manually editing schedules.
 
-- **Natural timing** — Randomized opportunities within your preferred hours.
-- **Context-aware** — Recent conversation and activity guide when to reach out.
+- **Natural timing** — Randomized opportunities within your preferred hours; temporarily blocked opportunities are postponed when feasible.
+- **Context-aware** — Recent conversation and activity inform the Agent; unanswered contacts are advisory by default.
 - **Still your Hermes** — The independent Agent inherits its configured role and memory.
 - **Lightweight** — No inference before a scheduled opportunity; no full main-chat context reload.
 - **In your control** — Pause, adjust or inspect the feature whenever you like.

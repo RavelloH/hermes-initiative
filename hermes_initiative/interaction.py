@@ -12,21 +12,50 @@ def contact_counts(sent,last_user,now):
     return (datetime.fromtimestamp(max(sent),timezone.utc) if sent else None,
             sum(t>=start for t in sent),sum(t>last_user for t in sent))
 
+def latest_user_contact(store,sid,binding,watermark=0,*,cutoff=0):
+    """Read exact private-route ancestors, including resets, not forks or other users.
+    Persist only proven inbound timestamps; no transcript text leaves this helper.
+    """
+    from persistence.conversation.messages import TranscriptRead,TranscriptView
+    seen=set()
+    best=watermark
+    while sid is not None:
+        if sid in seen:raise RuntimeError("cyclic session ancestry")
+        seen.add(sid)
+        record=store.sessions.get(sid)
+        if record is None:break
+        if (record.source,record.chat_id,record.user_id,record.session_key,record.thread_id)!=(binding.source,binding.chat_id,binding.user_id,binding.session_key,binding.thread_id) or record.chat_type not in ("dm","private","direct"):
+            break
+        if getattr(record.lineage_kind,"value",None) in ("branch","delegate"):break
+        if record.ended_at is not None and record.ended_at<=max(best,cutoff):break
+        offset=0
+        while True:
+            rows=store.messages.read_transcript(sid,TranscriptRead(view=TranscriptView.ALL,limit=500,offset=offset,latest=True))
+            best=max((best,*(r.timestamp for r in rows if user_contact(r))))
+            if len(rows)<500:break
+            offset+=len(rows)
+        sid=record.parent_session_id
+    return best
+
 def activity(home,binding,root,now):
     base=read_activity(home,binding)
     path=Path(root)/"outbox.db"
     if not path.is_file():return base
     box=Outbox(path)
     with box.tx() as db:
+        db.execute("CREATE TABLE IF NOT EXISTS interaction_state(scope TEXT PRIMARY KEY,last_user_at REAL NOT NULL)")
+        previous=db.execute("SELECT last_user_at FROM interaction_state WHERE scope=?",(binding.scope,)).fetchone()
+        watermark=previous[0] if previous else 0
         sent=[r[0] for r in db.execute("SELECT confirmed_at FROM outbox WHERE scope=? AND state IN ('delivered','mirrored') AND confirmed_at IS NOT NULL",(binding.scope,))]
         unresolved=db.execute("SELECT 1 FROM outbox WHERE scope=? AND state IN ('sending','unknown','delivered') LIMIT 1",(binding.scope,)).fetchone()
     if not sent:return replace(base,waiting=bool(unresolved))
     from persistence_assembly import open_persistence_reader
-    from persistence.conversation.messages import TranscriptRead,TranscriptView
     with open_persistence_reader(Path(home).resolve()) as store:
         sid=_resolve_exact(store,binding)
-        rows=store.messages.read_transcript(sid,TranscriptRead(view=TranscriptView.DISPLAY,limit=500,latest=True))
-        last_user=max((r.timestamp for r in rows if user_contact(r)),default=0)
+        last_user=latest_user_contact(store,sid,binding,watermark,cutoff=min(sent))
     if current_revision(home,binding)!=(sid,base.revision):raise RuntimeError("activity changed")
+    with box.tx() as db:
+        db.execute("INSERT INTO interaction_state VALUES (?,?) ON CONFLICT(scope) DO UPDATE SET last_user_at=MAX(last_user_at,excluded.last_user_at)",(binding.scope,last_user))
+        last_user=db.execute("SELECT last_user_at FROM interaction_state WHERE scope=?",(binding.scope,)).fetchone()[0]
     last_sent,count,unanswered=contact_counts(sent,last_user,now)
     return replace(base,last_sent=last_sent,sent_today=count,unanswered=unanswered,waiting=bool(unresolved))

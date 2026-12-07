@@ -46,7 +46,7 @@ class GateHookTests(unittest.TestCase):
     def execute(self,store,rule,now=None,activity=None,hook=None):
         submissions=[]
         reader=MagicMock(return_value=[Message("user","hello","scope",True)])
-        result=dispatch(store,"j",now or self.now,activity or self.activity,Policy(),random.Random(2),"scope",reader,submissions.append,
+        result=dispatch(store,"j",now or self.now,activity or self.activity,Policy(weights=(1,.6,.25,0)),random.Random(2),"scope",reader,submissions.append,
                         grace=59,run_timeout=300,gate_hook=hook or self.hook,rule=rule,target_platform="telegram")
         return result,submissions,reader
     def test_input_and_allow_prompt(self):

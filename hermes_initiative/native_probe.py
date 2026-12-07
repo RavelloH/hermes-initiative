@@ -25,7 +25,7 @@ def register_dry_run(request, *, now=None, monitor_script=None):
     if "initiative_cadence" in request.toolsets:
         tool_note+=("You may use initiative_adjust_cadence to inspect or adjust future contact pacing within the user's authorized safety bounds. Read the effective limits with get before adjusting. "
                     "Do not change permissions, routing, prompts, or other settings. Today's sampled times and this run's delivery policy remain unchanged; "
-                    "new schedule sampling starts tomorrow and subsequent runs use the updated pacing. Adjust only for a meaningful reason, not on every opportunity.\n")
+                    "new schedule sampling starts tomorrow and subsequent runs use the updated pacing. \n")
     data={"interaction":request.interaction or {},"history":request.context}
     if request.context_hint:
         if not isinstance(request.context_hint,str) or len(request.context_hint.encode("utf-8"))>1024:raise ValueError("invalid gate context")

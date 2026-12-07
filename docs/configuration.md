@@ -36,7 +36,9 @@ plugins:
           #   max_defers: 2
           max_daily: 4
           min_gap_minutes: 90
-          unanswered_weights: [1, 0.6, 0.25, 0]
+          # Optional legacy programmatic suppression; omit/null for Agent judgment.
+          # unanswered_weights: [1, 0.6, 0.25, 0]
+          defer_on_blocked: true
           utc_offset_minutes: 480
           start: 540
           end: 1410
@@ -65,7 +67,8 @@ Do not enable live delivery on an unvalidated runtime or production account.
 | delivery_enabled | Explicit opt-in to experimental proactive delivery |
 | max_daily | Maximum confirmed contacts per local day (1–24) |
 | min_gap_minutes | Minimum interval between confirmed contacts |
-| unanswered_weights | Probability per consecutive unanswered contact; final weight must be 0 |
+| unanswered_weights | Optional legacy probability per consecutive unanswered contact; final weight must be 0. Omit or set null to let the Agent decide |
+| defer_on_blocked | Default true: preserve pending opportunities blocked by activity, cooldown, minimum gap or missed ticks where feasible |
 | utc_offset_minutes | Fixed offset from UTC; no automatic daylight-saving adjustment |
 | start / end | Active window, minutes after midnight |
 | low / high | Minimum and maximum daily sampled opportunities, not guaranteed messages |
@@ -171,7 +174,7 @@ current rule's end. It avoids the current minimum gap around all remaining
 scheduled opportunities and previous attempted runs. The replacement
 inherits the original window end and increments its persisted defer count.
 No feasible time or exhausted defers ends the opportunity without a new
-one. Skip and ordinary built-in denials consume the slot, never resample.
+one. Explicit hook skip consumes the slot. By default temporary built-in blocks postpone pending opportunities within the same day and can repack the remaining pending slots without a model call. Hard caps and explicit legacy unanswered policy still terminate opportunities; no cross-day carryover or retry of uncertain executions.
 
 The script runs through the current Python interpreter in isolated Python
 mode (`-I`), without a shell, with a minimal environment and bounded
@@ -244,7 +247,7 @@ network send already started cannot be recalled. Unknown delivery is not replaye
 by Initiative. The per-call text path avoids Gateway retry/ledger recovery;
 platform SDK and media retry behavior still needs real-platform acceptance.
 Normal Gateway chat metadata is recognized; unknown metadata is excluded.
-Real inbound media replies reset the unanswered counter, without passing
+Verified inbound timestamps are persisted per exact private route and recovered across same-route session resets; branches and delegates are excluded. Real inbound media replies reset the unanswered counter, without passing
 attachment payloads into the text-only context. Mirror recovery isolates
 individual corrupt receipts; unresolved receipts still block new contacts.
 Confirmed visible text is mirrored, not attachment payloads.

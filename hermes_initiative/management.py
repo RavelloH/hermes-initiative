@@ -12,17 +12,18 @@ from .core import Policy
 from datetime import timedelta
 import hashlib,json
 
-EDITABLE={"enabled","utc_offset_minutes","start","end","low","high","gap","prompt","cooldown_minutes","delivery_enabled","max_daily","min_gap_minutes","unanswered_weights","enabled_toolsets","cadence_autonomy","cadence_limits"}
+EDITABLE={"enabled","utc_offset_minutes","start","end","low","high","gap","prompt","cooldown_minutes","delivery_enabled","max_daily","min_gap_minutes","unanswered_weights","enabled_toolsets","cadence_autonomy","cadence_limits","defer_on_blocked"}
 
 def policy(raw):
+    if type(raw.get("defer_on_blocked",True)) is not bool:raise ValueError("defer_on_blocked must be boolean")
     minutes=raw.get("cooldown_minutes",15)
     if type(minutes) is not int or not 0<=minutes<=1440:raise ValueError("cooldown_minutes must be 0..1440")
     cap=raw.get("max_daily",4)
     gap=raw.get("min_gap_minutes",90)
-    weights=raw.get("unanswered_weights",[1,.6,.25,0])
-    if type(cap) is not int or not 1<=cap<=24 or type(gap) is not int or not 0<=gap<=1440 or not isinstance(weights,list) or not 2<=len(weights)<=12 or any(type(w) not in (int,float) or not 0<=w<=1 for w in weights) or weights[-1]!=0:
+    weights=raw.get("unanswered_weights")
+    if type(cap) is not int or not 1<=cap<=24 or type(gap) is not int or not 0<=gap<=1440 or (weights is not None and (not isinstance(weights,list) or not 2<=len(weights)<=12 or any(type(w) not in (int,float) or not 0<=w<=1 for w in weights) or weights[-1]!=0)):
         raise ValueError("invalid contact frequency policy")
-    return Policy(cooldown=timedelta(minutes=minutes),min_gap=timedelta(minutes=gap),cap=cap,weights=tuple(weights))
+    return Policy(cooldown=timedelta(minutes=minutes),min_gap=timedelta(minutes=gap),cap=cap,weights=tuple(weights) if weights is not None else None)
 
 def fingerprint(raw):
     """Fail closed on every non-pacing change, including unknown new fields."""

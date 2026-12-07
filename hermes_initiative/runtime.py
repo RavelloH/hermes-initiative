@@ -53,6 +53,8 @@ def _tick(home,namespace,*,clock=None,rng=None):
         from .revocation import revoke_pending
         return {"status":"disabled",**revoke_pending(home,namespace)}
     binding=parse_binding(raw.get("binding"))
+    defer_on_blocked=raw.get("defer_on_blocked",True)
+    if type(defer_on_blocked) is not bool:raise ValueError("defer_on_blocked must be boolean")
     from .management import policy,fingerprint
     clock=clock or (lambda:datetime.now(timezone.utc))
     rng=rng or random.SystemRandom()
@@ -67,7 +69,10 @@ def _tick(home,namespace,*,clock=None,rng=None):
     with store.tx() as db:
         stamp=int(now.timestamp())
         db.execute("UPDATE occurrences SET status='unknown',reason='claim_expired' WHERE status='claimed' AND deadline<?",(stamp,))
-        db.execute("UPDATE occurrences SET status='skipped',reason='expired' WHERE status='scheduled' AND (due<? OR window_end<=?)",(stamp-59,stamp))
+        if defer_on_blocked:
+            db.execute("UPDATE occurrences SET status='skipped',reason='expired' WHERE status='scheduled' AND window_end<=?",(stamp,))
+        else:
+            db.execute("UPDATE occurrences SET status='skipped',reason='expired' WHERE status='scheduled' AND (due<? OR window_end<=?)",(stamp-59,stamp))
         runs=db.execute("""SELECT l.run FROM native_links l JOIN occurrences o ON l.job=o.job AND l.due=o.due
              WHERE l.phase IN ('submitting','observed') AND o.status IN ('claimed','unknown') ORDER BY o.due DESC LIMIT 32""").fetchall()
     for (run,) in runs:
@@ -88,7 +93,7 @@ def _tick(home,namespace,*,clock=None,rng=None):
                 db.execute("UPDATE occurrences SET job=? WHERE job=? AND status='scheduled' AND due>=? AND due<?",(key,legacy,base,base+86400))
     store.ensure_day(key,now,rule,rng)
     with store.tx() as db:
-        if not db.execute("SELECT 1 FROM occurrences WHERE job=? AND status='scheduled' AND due BETWEEN ? AND ? LIMIT 1",(key,stamp-59,stamp)).fetchone():
+        if not db.execute("SELECT 1 FROM occurrences WHERE job=? AND status='scheduled' AND due BETWEEN ? AND ? LIMIT 1",(key,0 if defer_on_blocked else stamp-59,stamp)).fetchone():
             return {"status":"not_due"}
     from .compat import require_inference
     require_inference(bool(raw.get("delivery_enabled")))
@@ -129,4 +134,4 @@ def _tick(home,namespace,*,clock=None,rng=None):
         a=arm_once(links,request,clock=clock,guard=guard)
         if a is None:raise RuntimeError("not armed")
     from .gate_hook import settings as hook_settings
-    return dispatch(store,key,now,activity,policy(raw),rng,binding.scope,read_messages,submit,grace=59,run_timeout=300,prompt=raw.get("prompt",""),toolsets=toolsets,target_platform=binding.source,gate_hook=hook_settings(raw),rule=rule,clock=clock)
+    return dispatch(store,key,now,activity,policy(raw),rng,binding.scope,read_messages,submit,grace=59,run_timeout=300,prompt=raw.get("prompt",""),toolsets=toolsets,target_platform=binding.source,gate_hook=hook_settings(raw),rule=rule,clock=clock,defer_on_blocked=defer_on_blocked)

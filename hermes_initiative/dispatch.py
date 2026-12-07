@@ -21,10 +21,10 @@ class Submission:
     interaction: dict | None = None
     context_hint: str = ''
 
-def dispatch(store,job,now,activity,policy,rng,scope,read_messages,submit,*,grace=3600,run_timeout=None,prompt='',toolsets=(),target_platform='',gate_hook=None,rule=None,clock=None):
+def dispatch(store,job,now,activity,policy,rng,scope,read_messages,submit,*,grace=3600,run_timeout=None,prompt='',toolsets=(),target_platform='',gate_hook=None,rule=None,clock=None,defer_on_blocked=False):
     # This entrypoint is intended to run in a Hermes no_agent task.
     try:
-        gate=store.gate(job,now,activity,policy,rng,grace=grace,run_timeout=run_timeout)
+        gate=store.gate(job,now,activity,policy,rng,grace=grace,run_timeout=run_timeout,defer_rule=rule if defer_on_blocked else None)
     except Exception:
         return {"status":"check_failed","wakeAgent":False}
     if not gate["wakeAgent"]:

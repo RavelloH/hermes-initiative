@@ -66,17 +66,17 @@ class Policy:
     min_gap: timedelta = timedelta(minutes=90)
     skip_busy: bool = True
     cap: int = 4
-    weights: tuple = (1,.6,.25,0)
+    weights: tuple | None = None
 
     def __post_init__(self):
-        if self.cap < 1 or self.cooldown < timedelta(0) or self.min_gap < timedelta(0) or len(self.weights)<2 or any(not 0<=w<=1 for w in self.weights) or self.weights[-1]!=0:
+        if self.cap < 1 or self.cooldown < timedelta(0) or self.min_gap < timedelta(0) or (self.weights is not None and (len(self.weights)<2 or any(not 0<=w<=1 for w in self.weights) or self.weights[-1]!=0)):
             raise ValueError('invalid policy')
 
     def blocked(self,a,now):
         if not a.revision or a.unanswered<0 or a.sent_today<0: return 'invalid_activity'
         if a.waiting or (a.busy and self.skip_busy): return "busy"
         if a.sent_today>=self.cap: return "cap"
-        if a.unanswered>=len(self.weights)-1: return "unanswered"
+        if self.weights is not None and a.unanswered>=len(self.weights)-1: return "unanswered"
         if a.last_chat and now-a.last_chat<self.cooldown: return "cooldown"
         if a.last_sent and now-a.last_sent<self.min_gap: return "min_gap"
         return None
@@ -94,6 +94,8 @@ class Store:
                 db.execute('ALTER TABLE occurrences ADD COLUMN deadline INTEGER')
             if 'defer_count' not in columns:
                 db.execute('ALTER TABLE occurrences ADD COLUMN defer_count INTEGER NOT NULL DEFAULT 0')
+            if 'postpone_count' not in columns:
+                db.execute('ALTER TABLE occurrences ADD COLUMN postpone_count INTEGER NOT NULL DEFAULT 0')
             if 'hook_reason' not in columns:
                 db.execute('ALTER TABLE occurrences ADD COLUMN hook_reason TEXT')
             # Legacy plans have no window metadata; fail closed, never replay.
@@ -122,21 +124,69 @@ class Store:
                     db.execute('INSERT INTO occurrences(job,due,window_end) VALUES (?,?,?)',(job,int((base+timedelta(minutes=minute)).timestamp()),int((base+timedelta(minutes=rule.end)).timestamp())))
             return [r[0] for r in db.execute("SELECT due FROM occurrences WHERE job=? AND due>=? AND due<? ORDER BY due",(job,int(base.timestamp()),int((base+timedelta(days=1)).timestamp())))]
 
-    def gate(self,job,now,a,policy,rng,grace=3600,run_timeout=None):
+    def _postpone_scheduled(self,db,job,due,end,now,rule,reason,a,policy):
+        # No claim/native job exists yet. Move only the pending occurrence.
+        # Keep a minute of retry backoff and all configured sampling gaps.
+        import math
+        stamp=now.timestamp()
+        earliest=stamp+60
+        if reason=="cooldown" and a.last_chat:
+            earliest=max(earliest,(a.last_chat+policy.cooldown).timestamp())
+        if reason=="min_gap" and a.last_sent:
+            earliest=max(earliest,(a.last_sent+policy.min_gap).timestamp())
+        base=int(now.replace(hour=0,minute=0,second=0,microsecond=0).timestamp())
+        end=min(end,base+rule.end*60,base+86400)
+        rows=db.execute("SELECT due,status FROM occurrences WHERE job=? AND due>=? AND due<? AND due<>?",(job,base,base+86400,due)).fetchall()
+        occupied={t for t,_ in rows}
+        anchors=[t for t,status in rows if status!="skipped"]
+        candidates=(t for t in range(math.ceil(earliest/60)*60,end,60) if t not in occupied and all(abs(t-x)>=rule.gap*60 for x in anchors))
+        next_due=next(candidates,None)
+        if next_due is None:
+            # Try packing the entire still-pending suffix instead of losing a
+            # decision merely because an existing random slot blocks its gap.
+            pending=[due]+sorted(t for t,status in rows if status=="scheduled")
+            fixed=[t for t,status in rows if status not in ("scheduled","skipped")]
+            reserved={t for t,status in rows if status!="scheduled"}
+            slots=[]
+            for t in range(math.ceil(earliest/60)*60,end,60):
+                if t in reserved or any(abs(t-x)<rule.gap*60 for x in fixed):continue
+                if slots and t-slots[-1]<rule.gap*60:continue
+                slots.append(t)
+                if len(slots)==len(pending):break
+            if len(slots)==len(pending):
+                # Scheduled rows have no native run identity yet. Move through
+                # disjoint temporary keys in the same transaction.
+                for i,t in enumerate(pending):
+                    db.execute("UPDATE occurrences SET due=? WHERE job=? AND due=? AND status='scheduled'",(-i-1,job,t))
+                for i,t in enumerate(slots):
+                    db.execute("UPDATE occurrences SET due=?,reason=?,postpone_count=postpone_count+1 WHERE job=? AND due=?",(t,"deferred:"+reason if i==0 else "repacked",job,-i-1))
+                return {"wakeAgent":False,"reason":"deferred","blocked_by":reason,"next_due":slots[0]}
+            # No replacement fits the remaining window; don't violate bounds.
+            db.execute("UPDATE occurrences SET status='skipped',reason=? WHERE job=? AND due=?",("defer_no_window:"+reason,job,due))
+            return {"wakeAgent":False,"reason":"defer_no_window","blocked_by":reason}
+        db.execute("UPDATE occurrences SET due=?,reason=?,postpone_count=postpone_count+1 WHERE job=? AND due=? AND status='scheduled'",(next_due,"deferred:"+reason,job,due))
+        return {"wakeAgent":False,"reason":"deferred","blocked_by":reason,"next_due":next_due}
+
+    def gate(self,job,now,a,policy,rng,grace=3600,run_timeout=None,*,defer_rule=None):
         if now.tzinfo is None or grace<0 or (run_timeout is not None and (type(run_timeout) is not int or run_timeout<1)): raise ValueError('invalid time or grace')
         stamp=int(now.timestamp())
         with self.tx() as db:
-            db.execute("UPDATE occurrences SET status='skipped',reason='expired' WHERE job=? AND status='scheduled' AND (due<? OR window_end<=?)",(job,stamp-grace,stamp))
+            if defer_rule is None:
+                db.execute("UPDATE occurrences SET status='skipped',reason='expired' WHERE job=? AND status='scheduled' AND (due<? OR window_end<=?)",(job,stamp-grace,stamp))
+            else:
+                db.execute("UPDATE occurrences SET status='skipped',reason='expired' WHERE job=? AND status='scheduled' AND window_end<=?",(job,stamp))
             db.execute("UPDATE occurrences SET status='unknown',reason='claim_expired' WHERE job=? AND status='claimed' AND deadline<?",(job,stamp))
             if db.execute("SELECT 1 FROM occurrences WHERE job=? AND status='claimed' LIMIT 1",(job,)).fetchone(): return {'wakeAgent':False,'reason':'inflight'}
             row=db.execute("SELECT due,window_end FROM occurrences WHERE job=? AND status='scheduled' AND due<=? ORDER BY due LIMIT 1",(job,stamp)).fetchone()
             if not row: return {'wakeAgent':False,'reason':'not_due'}
             due,end=row
             reason=policy.blocked(a,now)
+            if defer_rule is not None and (reason in ("busy","cooldown","min_gap") or (reason is None and due<stamp-grace)):
+                return self._postpone_scheduled(db,job,due,end,now,defer_rule,reason or "missed_tick",a,policy)
             if reason:
                 db.execute("UPDATE occurrences SET status='skipped',reason=? WHERE job=? AND due=?",(reason,job,due))
                 return {"wakeAgent":False,"reason":reason}
-            if rng.random()>=policy.weights[a.unanswered]:
+            if policy.weights is not None and rng.random()>=policy.weights[a.unanswered]:
                 db.execute("UPDATE occurrences SET status='skipped',reason='adaptive' WHERE job=? AND due=?",(job,due))
                 return {"wakeAgent":False,"reason":"adaptive"}
             # Launch window is independent of inference duration. Live delivery must
