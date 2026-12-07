@@ -94,6 +94,20 @@ def _tick(home,namespace,*,clock=None,rng=None):
             if db.execute("INSERT OR IGNORE INTO plans VALUES (?,?)",(key,day)).rowcount:
                 db.execute("UPDATE occurrences SET job=? WHERE job=? AND status='scheduled' AND due>=? AND due<?",(key,legacy,base,base+86400))
     store.ensure_day(key,now,rule,rng)
+    # Maintenance is local and bounded; it cannot block scheduling if native
+    # APIs are temporarily unavailable. Caller already holds runtime lock.
+    if raw.get("auto_prune",True):
+        from .prune import automatic_prune
+        try:
+            maintenance=automatic_prune(home,namespace,now=now.timestamp(),retention_days=raw.get("artifact_retention_days",7))
+            if not maintenance.get("throttled"):
+                with store.tx() as db:
+                    db.execute("CREATE TABLE IF NOT EXISTS prune_summary(id INTEGER PRIMARY KEY CHECK(id=1),checked_at REAL NOT NULL,result TEXT NOT NULL)")
+                    db.execute("INSERT OR REPLACE INTO prune_summary VALUES (1,?,?)",(now.timestamp(),json.dumps(maintenance)))
+        except Exception as exc:
+            with store.tx() as db:
+                db.execute("CREATE TABLE IF NOT EXISTS prune_summary(id INTEGER PRIMARY KEY CHECK(id=1),checked_at REAL NOT NULL,result TEXT NOT NULL)")
+                db.execute("INSERT OR REPLACE INTO prune_summary VALUES (1,?,?)",(now.timestamp(),json.dumps({"error":type(exc).__name__})))
     with store.tx() as db:
         if not db.execute("SELECT 1 FROM occurrences WHERE job=? AND status='scheduled' AND due BETWEEN ? AND ? LIMIT 1",(key,0 if defer_on_blocked else stamp-59,stamp)).fetchone():
             return {"status":"not_due"}
@@ -101,8 +115,10 @@ def _tick(home,namespace,*,clock=None,rng=None):
         if defer_on_blocked:
             return store.postpone_due(key,clock().astimezone(tz),rule,reason,policy(raw),not_before=not_before)
         return {"status":reason}
-    if raw.get("pause_until",0)>clock().timestamp():
-        return blocked("paused",raw["pause_until"])
+    from .cadence import autonomous_pause
+    pause=max(raw.get("pause_until",0),autonomous_pause(store.path,raw,clock().timestamp()))
+    if pause>clock().timestamp():
+        return blocked("paused",pause)
     from .compat import require_inference
     try:require_inference(bool(raw.get("delivery_enabled")))
     except Exception:return blocked("runtime_unavailable")

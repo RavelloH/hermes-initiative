@@ -45,9 +45,9 @@ class Outbox:
             if row[0]!=scope or row[1]!=revision or now>row[3]:
                 db.execute("UPDATE outbox SET state='stale' WHERE run=?",(run,))
                 return None
-            # Serialize sending per lane, including across different jobs. A confirmed
+            # Serialize sending across the profile, including different routes. A confirmed
             # delivery awaiting mirror must be reconciled before another contact.
-            if db.execute("SELECT 1 FROM outbox WHERE scope=? AND run<>? AND state IN ('sending','delivered') LIMIT 1",(scope,run)).fetchone():
+            if db.execute("SELECT 1 FROM outbox WHERE run<>? AND state IN ('sending','unknown','delivered') LIMIT 1",(run,)).fetchone():
                 return None
             # State is committed before adapter may perform external side effect.
             db.execute("UPDATE outbox SET state='sending' WHERE run=?",(run,))

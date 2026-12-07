@@ -371,3 +371,49 @@ An exact route + receipt message ID removes a duplicate from chat history;
 matching text alone never removes a message. Media-only contacts are marked
 without exposing attachment payloads. The field `user_contact_after` denotes
 observed subsequent user interaction, not a semantic reply to that message.
+
+### Operator-only delivery recovery
+
+An unresolved delivery blocks new contacts across all routes. Inspect
+`hermes initiative inference-status` for the exact run ID and state. Stop
+and remove the Initiative checker before recovery; the run deadline must
+have expired by at least 120 seconds, and no pending bridge intent may
+remain. Recovery never resends a response.
+
+```sh
+hermes initiative inference-remove
+hermes initiative inference-recover --run RUN_ID --resolution close --reason "Unable to verify delivery; do not replay"
+hermes initiative inference-recover --run RUN_ID --resolution confirmed --confirmed-at UNIX_SECONDS --reason "Verified actual delivery"
+hermes initiative inference-recover --run RUN_ID --resolution retain-confirmed --reason "Verified receipt, history mirror no longer possible"
+```
+
+Choose exactly one resolution for the unresolved run. `confirmed` is an
+operator attestation of an unknown send and requires its observed delivery
+time, not the recovery time. It counts toward pacing but creates no fabricated
+platform receipt or chat history. `close` releases an unknown delivery without
+asserting it was not delivered. `retain-confirmed` keeps a genuine receipt
+and its original confirmation time without claiming its history was mirrored.
+A still-sending record is not eligible for these commands. Recovery is
+audited and terminal; it cannot rearm a run. Reinstall the checker explicitly
+if desired. Do not resolve records you have not actually reviewed.
+
+### Artifact retention
+
+`auto_prune` defaults to true and `artifact_retention_days` defaults to 7
+(1–365 days). The checker runs bounded maintenance at most once every 24
+hours, verifying completed native jobs, terminal delivery, persisted usage
+records and exact guard ownership before removing native job outputs and
+unreferenced monitor scripts. Uncertain jobs, pending sends and unresolved
+receipts are retained. Execution identities, usage, recovery audits and
+outbox records remain durable. Diagnostic database compaction is deliberately
+not part of this cleanup.
+
+### Autonomous temporary pause
+
+The operator or owner can explicitly grant `autonomous_pause_max_minutes`
+(0–1440, default 0/disabled) together with `cadence_autonomy: true`.
+The authorized Initiative Cron can use `initiative_adjust_cadence` with
+`action: pause` and `changes: {minutes: N}` once per run. This affects future
+opportunities only, never shortens or modifies the owner's `pause_until`,
+and expires automatically. Revoking the grant invalidates the stored
+autonomous pause. Long-term cadence is unchanged.

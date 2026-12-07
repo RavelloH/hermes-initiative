@@ -105,7 +105,21 @@ def authorized_run(ctx,home,data,raw,*,clock=time.time):
         raise PermissionError("Native execution identity not verified")
     return run
 
-def apply(ctx,data,action,changes=None,*,authorize=authorized_run):
+def pause_limit(raw):
+    value=raw.get("autonomous_pause_max_minutes",0)
+    if type(value) is not int or not 0<=value<=1440:raise ValueError("invalid autonomous_pause_max_minutes")
+    return value
+
+def autonomous_pause(path,raw,now,*,except_run=None):
+    if not raw.get("cadence_autonomy") or not pause_limit(raw):return 0
+    if not Path(path).is_file():return 0
+    with closing(sqlite3.connect(Path(path).resolve().as_uri()+"?mode=ro",uri=True)) as db:
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='autonomous_pauses'").fetchone():return 0
+        from .management import fingerprint
+        row=db.execute("SELECT MAX(until_at) FROM autonomous_pauses WHERE until_at>? AND security_hash=? AND run<>?",(now,fingerprint(raw),except_run or "")).fetchone()
+        return row[0] or 0
+
+def apply(ctx,data,action,changes=None,*,authorize=authorized_run,clock=time.time):
     from .runtime import config
     from .management import fingerprint
     data=Path(data).resolve()
@@ -118,7 +132,20 @@ def apply(ctx,data,action,changes=None,*,authorize=authorized_run):
         run=authorize(ctx,home,data,raw)
         if action=="get":
             if changes:raise ValueError("get does not accept changes")
-            return {"ok":True,"cadence":values(raw),"limits":limits(raw),"schedule_effective":"next local day"}
+            return {"ok":True,"cadence":values(raw),"limits":limits(raw),"schedule_effective":"next local day","autonomous_pause_max_minutes":pause_limit(raw)}
+        if action=="pause":
+            maximum=pause_limit(raw)
+            if not isinstance(changes,dict) or set(changes)!={"minutes"} or type(changes["minutes"]) is not int or not 1<=changes["minutes"]<=maximum:
+                raise ValueError("pause requires an explicitly authorized positive number of minutes")
+            now=clock();until=now+changes["minutes"]*60
+            with closing(sqlite3.connect(data/"inference.db",timeout=5,isolation_level=None)) as db:
+                db.execute("BEGIN IMMEDIATE")
+                db.execute("CREATE TABLE IF NOT EXISTS autonomous_pauses(run TEXT PRIMARY KEY,security_hash TEXT NOT NULL,until_at REAL NOT NULL)")
+                if not db.execute("INSERT OR IGNORE INTO autonomous_pauses VALUES (?,?,?)",(run,fingerprint(raw),until)).rowcount:
+                    db.rollback()
+                    raise PermissionError("Pause already requested for this run")
+                db.commit()
+            return {"ok":True,"pause_until":until,"current_run":"unchanged","owner_pause_unchanged":True}
         if action!="adjust":raise ValueError("unknown action")
         proposed=validate_changes(raw,changes)
         # At most one successful adjustment per exact run; no repeated escalation.

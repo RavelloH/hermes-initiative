@@ -14,7 +14,7 @@ def read_recent(path,lanes,last_user_at=None,*,max_contacts=10,max_bytes=4096):
     placeholders=",".join("?" for _ in bindings)
     with closing(sqlite3.connect(path.resolve().as_uri()+"?mode=ro",uri=True)) as db:
         rows=db.execute(f"""SELECT scope,confirmed_at,receipt FROM outbox WHERE scope IN ({placeholders})
-            AND state IN ('delivered','mirrored') AND confirmed_at IS NOT NULL ORDER BY confirmed_at DESC,run DESC LIMIT ?""",(*bindings,max_contacts)).fetchall()
+            AND state IN ('delivered','mirrored','confirmed_unmirrored') AND confirmed_at IS NOT NULL ORDER BY confirmed_at DESC,run DESC LIMIT ?""",(*bindings,max_contacts)).fetchall()
     result=[]; identities=set(); remaining=max_bytes
     for scope,stamp,receipt in rows:
         try:_,outcome=decode_receipt(receipt)

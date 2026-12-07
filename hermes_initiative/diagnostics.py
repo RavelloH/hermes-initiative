@@ -52,7 +52,7 @@ def contacts(path,channels,now,eligible=None):
         if "outbox" not in tables:return None
         users=dict(db.execute(f"SELECT scope,last_user_at FROM interaction_state WHERE scope IN ({marks})",tuple(bindings))) if "interaction_state" in tables else {}
         columns={r[1] for r in db.execute("PRAGMA table_info(outbox)")}
-        sent=[r[0] for r in db.execute(f"SELECT confirmed_at FROM outbox WHERE scope IN ({marks}) AND state IN ('delivered','mirrored') AND confirmed_at IS NOT NULL",tuple(bindings))] if "confirmed_at" in columns else []
+        sent=[r[0] for r in db.execute(f"SELECT confirmed_at FROM outbox WHERE scope IN ({marks}) AND state IN ('delivered','mirrored','operator_confirmed','confirmed_unmirrored') AND confirmed_at IS NOT NULL",tuple(bindings))] if "confirmed_at" in columns else []
         unresolved=db.execute("SELECT count(*) FROM outbox WHERE state IN ('sending','unknown','delivered')").fetchone()[0]
     last_sent,total,unanswered=contact_counts(sent,max(users.values(),default=0),now)
     try:selected=choose(channels,users,eligible)

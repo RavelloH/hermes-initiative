@@ -46,8 +46,8 @@ def activity(home,binding,root,now):
         db.execute("CREATE TABLE IF NOT EXISTS interaction_state(scope TEXT PRIMARY KEY,last_user_at REAL NOT NULL)")
         previous=db.execute("SELECT last_user_at FROM interaction_state WHERE scope=?",(binding.scope,)).fetchone()
         watermark=previous[0] if previous else 0
-        sent=[r[0] for r in db.execute("SELECT confirmed_at FROM outbox WHERE scope=? AND state IN ('delivered','mirrored') AND confirmed_at IS NOT NULL",(binding.scope,))]
-        unresolved=db.execute("SELECT 1 FROM outbox WHERE scope=? AND state IN ('sending','unknown','delivered') LIMIT 1",(binding.scope,)).fetchone()
+        sent=[r[0] for r in db.execute("SELECT confirmed_at FROM outbox WHERE scope=? AND state IN ('delivered','mirrored','operator_confirmed','confirmed_unmirrored') AND confirmed_at IS NOT NULL",(binding.scope,))]
+        unresolved=db.execute("SELECT 1 FROM outbox WHERE state IN ('sending','unknown','delivered') LIMIT 1").fetchone()
     if not sent:return replace(base,waiting=bool(unresolved))
     from persistence_assembly import open_persistence_reader
     with open_persistence_reader(Path(home).resolve()) as store:

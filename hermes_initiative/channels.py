@@ -60,7 +60,7 @@ def group_activity(home,channels,root,now,*,target=None,eligible=None):
     with box.tx() as db:
         db.execute("CREATE TABLE IF NOT EXISTS interaction_state(scope TEXT PRIMARY KEY,last_user_at REAL NOT NULL)")
         previous=dict(db.execute(f"SELECT scope,last_user_at FROM interaction_state WHERE scope IN ({placeholders})",scopes))
-        sent=[r[0] for r in db.execute(f"SELECT confirmed_at FROM outbox WHERE scope IN ({placeholders}) AND state IN ('delivered','mirrored') AND confirmed_at IS NOT NULL",scopes)]
+        sent=[r[0] for r in db.execute(f"SELECT confirmed_at FROM outbox WHERE scope IN ({placeholders}) AND state IN ('delivered','mirrored','operator_confirmed','confirmed_unmirrored') AND confirmed_at IS NOT NULL",scopes)]
         waiting=bool(db.execute("SELECT 1 FROM outbox WHERE state IN ('sending','unknown','delivered') LIMIT 1").fetchone())
     activities={b.scope:read_activity(home,b) for b in channels.lanes}
     users={}

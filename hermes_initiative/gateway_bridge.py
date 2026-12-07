@@ -58,7 +58,6 @@ async def process(owner,home,root,*,clock=None):
     if not (root/"inference.db").is_file():return "no_runs"
     if not owner._plugin_injection_accepting() or getattr(owner.config,"multiplex_profiles",False):return "gateway_unavailable"
     clock=clock or (lambda:datetime.now(timezone.utc))
-    if raw.get("pause_until",0)>clock().timestamp():return "paused"
     from .channels import configured,enabled as group_enabled,group_activity,verify,publish_availability
     channels=configured(raw)
     store=Store(root/"inference.db")
@@ -95,8 +94,12 @@ async def process(owner,home,root,*,clock=None):
             # Preserve unresolved receipt and fail closed for new contacts,
             # but do not prevent recovery of other confirmed deliveries.
             log.warning("Initiative mirror recovery deferred: %s",type(exc).__name__)
+    if raw.get("pause_until",0)>clock().timestamp():return "paused"
+    from .cadence import autonomous_pause
     for run,hash_,scope,rev,deadline,window,status in pending(store):
         now=clock().astimezone(tz)
+        if autonomous_pause(store.path,raw,now.timestamp(),except_run=run)>now.timestamp():
+            finish_intent(store,run,"stale");continue
         binding=channels.by_scope(scope)
         if hash_!=fingerprint(raw) or binding is None or deadline is None or window is None or now.timestamp()>=min(deadline,window):
             finish_intent(store,run,"stale");continue
@@ -127,6 +130,7 @@ async def process(owner,home,root,*,clock=None):
                 check=await route(owner,home,binding,sid)
                 if check is None or check[1] is not adapter:continue
                 def latest():
+                    if autonomous_pause(store.path,config(home),clock().timestamp(),except_run=run)>clock().timestamp():raise RuntimeError("autonomous pause")
                     if fingerprint(config(home))!=fingerprint(raw) or not (root/"inference-enabled").is_file() or not owner._plugin_injection_accepting():
                         raise RuntimeError("configuration changed")
                     with store.tx() as local:
