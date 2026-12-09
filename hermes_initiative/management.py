@@ -12,7 +12,7 @@ from .core import Policy
 from datetime import timedelta
 import hashlib,json
 
-EDITABLE={"enabled","utc_offset_minutes","start","end","low","high","gap","prompt","cooldown_minutes","delivery_enabled","max_daily","min_gap_minutes","unanswered_weights","enabled_toolsets","cadence_autonomy","cadence_limits","defer_on_blocked","delivery_mode","context_scope","pause_until","autonomous_pause_max_minutes"}
+EDITABLE={"enabled","utc_offset_minutes","start","end","low","high","gap","prompt","cooldown_minutes","delivery_enabled","max_daily","min_gap_minutes","unanswered_weights","enabled_toolsets","cadence_autonomy","cadence_limits","defer_on_blocked","delivery_mode","context_scope","pause_until","autonomous_pause_max_minutes","run_timeout_seconds","soft_timeout_seconds","toolset_mode","disabled_toolsets"}
 
 def policy(raw):
     if type(raw.get("defer_on_blocked",True)) is not bool:raise ValueError("defer_on_blocked must be boolean")
@@ -26,7 +26,7 @@ def policy(raw):
     return Policy(cooldown=timedelta(minutes=minutes),min_gap=timedelta(minutes=gap),cap=cap,weights=tuple(weights) if weights is not None else None)
 
 def fingerprint(raw):
-    """Fail closed on every non-pacing change, including unknown new fields."""
+    """Fail closed on every non-pacing change, including tool policy and run budgets."""
     from .cadence import FIELDS
     return hashlib.sha256(b"initiative-security-v2\x00"+json.dumps({k:v for k,v in raw.items() if k not in FIELDS},sort_keys=True,ensure_ascii=False,separators=(",",":")).encode()).hexdigest()
 
@@ -87,7 +87,7 @@ def apply(ctx,root,data,action,changes=None,*,resolve=binding_for_turn):
         if action=="unbind":proposed["binding"]=None
         # Never silently widen MCP tools, even if no_mcp was omitted.
         from .toolsets import checked_toolsets
-        if "enabled_toolsets" in proposed and action in ("configure","start"):
+        if "enabled_toolsets" in proposed and proposed.get("toolset_mode","allowlist")=="allowlist" and action in ("configure","start"):
             from ruamel.yaml import YAML
             cfg=YAML(typ="safe",pure=True).load((home/"config.yaml").read_text(encoding="utf-8-sig")) or {}
             proposed["enabled_toolsets"]=checked_toolsets(proposed,cfg)

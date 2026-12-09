@@ -183,4 +183,6 @@ def _tick(home,namespace,*,clock=None,rng=None):
     from .recent_contacts import read_recent
     def read_contacts():
         return read_recent(root/"outbox.db",channels.lanes if channels.context_scope=="linked_channels" else (binding,),activity.last_user_at)
-    return dispatch(store,key,now,activity,policy(raw),rng,binding.scope,read_messages,submit,grace=59,run_timeout=300,prompt=raw.get("prompt",""),toolsets=toolsets,target_platform=binding.source,gate_hook=hook_settings(raw),rule=rule,clock=clock,defer_on_blocked=defer_on_blocked,read_contacts=read_contacts)
+    from .budget import timeouts
+    hard,soft=timeouts(raw)
+    return dispatch(store,key,now,activity,policy(raw),rng,binding.scope,read_messages,submit,grace=59,run_timeout=hard,soft_timeout=soft,prompt=raw.get("prompt",""),toolsets=toolsets,target_platform=binding.source,gate_hook=hook_settings(raw),rule=rule,clock=clock,defer_on_blocked=defer_on_blocked,read_contacts=read_contacts)

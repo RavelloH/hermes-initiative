@@ -4,8 +4,9 @@ Initiative is disabled by default. The normal Agent can use
 `initiative_manage` in its bound private messaging conversation to read or
 update the configuration and start or stop inference. The tool cannot
 change the destination to an arbitrary conversation. The independent Cron
-Agent has no tools by default; the user may explicitly approve narrow search,
-named plugin toolsets or configured MCP services, and optionally bounded pacing autonomy. Direct operator edits to the local profile config remain
+Agent has no tools by default; the owner may explicitly approve individual toolsets or
+configured MCP services, or opt in to main-agent toolset inheritance with exclusions.
+Bounded pacing autonomy remains a separate opt-in. Direct operator edits to the local profile config remain
 supported.
 
 ## Manual settings
@@ -23,7 +24,11 @@ plugins:
           delivery_enabled: false
           delivery_mode: auto
           context_scope: linked_channels
+          run_timeout_seconds: 720
+          # soft_timeout_seconds: 540 # omit to derive from the hard timeout
+          toolset_mode: allowlist
           enabled_toolsets: [] # e.g. [xumu_stickers, search, recalloom]
+          disabled_toolsets: [] # additional exclusions in denylist mode
           cadence_autonomy: false
           # Optional owner-authorized range overrides (omitted fields use defaults):
           # cadence_limits:
@@ -82,7 +87,11 @@ Do not enable live delivery on an unvalidated runtime or production account.
 | delivery_mode | auto selects the latest verified inbound route with a recent Gateway availability proof; fixed targets the primary binding. Existing configs without this field stay fixed. |
 | linked_channels | Operator-only explicit list of additional exact private routes belonging to the same person; empty by default |
 | context_scope | linked_channels (default) or channel (target history only); never arbitrary profile conversations |
-| enabled_toolsets | Explicit approved plugin toolsets, search or named enabled MCP services; empty by default |
+| run_timeout_seconds | Claim-to-completion deadline in seconds, integer 60–3600; default 720 |
+| soft_timeout_seconds | Advisory wrap-up time in seconds, integer 30 to hard timeout minus 1; default min(540, round(run_timeout_seconds × 0.75)) |
+| toolset_mode | allowlist (default) or owner-authorized denylist |
+| enabled_toolsets | Explicit approved individual built-in or registered plugin toolsets and enabled MCP services in allowlist mode; empty by default |
+| disabled_toolsets | Additional excluded toolset or MCP names in denylist mode; empty by default |
 | cadence_autonomy | Opt in to the separate, bounded Cron pacing tool; false by default |
 | cadence_limits | Optional owner-authorized per-field ranges, within the autonomous ceilings below |
 
@@ -165,8 +174,12 @@ one owner per Hermes profile. Already-started network sends cannot be recalled.
 For a response-preparation plugin such as `xumu-stickers`, set
 `enabled_toolsets: [xumu_stickers, no_mcp]` or ask the normal Agent to do so.
 `search` is accepted only when the Hermes toolset contains exactly
-`web_search` and no nested bundles. Broad groups such as `web`, `browser`,
-`terminal`, `file`, and management tools remain blocked.
+`web_search` and no nested bundles. Individual built-in categories such as `web`,
+`browser`, `terminal`, `file`, `skills` and `memory` may now be
+explicitly approved. Unknown toolsets, full platform bundles, direct
+messaging, Cron management and Initiative management are rejected, including
+known aliases/bundles exposing prohibited tools. The separate bounded
+cadence tool remains available only with its existing owner opt-in.
 
 An explicitly configured, enabled MCP server may be named as `recalloom`
 or `mcp-recalloom`; both normalize to `mcp-recalloom`. Multiple explicitly
@@ -175,8 +188,33 @@ added. `no_mcp` is inserted for nonempty lists without an MCP selection
 and removed when an explicit MCP is selected. Empty lists still grant no
 tools. Disabled, unknown prefixed or ambiguous MCP names are rejected.
 
+For wider autonomous exploration, explicitly opt into inheritance:
+
+```yaml
+toolset_mode: denylist
+disabled_toolsets: [mobile_device, mcp-example]
+```
+
+Denylist mode uses Hermes' platform toolset resolver for the primary bound
+channel when configured, otherwise CLI, plus globally enabled MCP services.
+It excludes built-in prohibited names, unsafe aliases, owner exclusions
+and global `agent.disabled_toolsets`. Exclusions can use bare MCP names or
+`mcp-<name>`. All retained MCP names are explicitly materialized; when none
+remain, the stored native job includes `no_mcp` so the scheduler cannot
+implicitly restore them. A platform's full composite is never handed
+directly to the native job. `enabled_toolsets` is retained but not used in
+denylist mode; switching back restores explicit selection. The existing
+default is allowlist, not denylist.
+
 A toolset is a real permission grant, not a sandbox: audit all tools and
-server-side write capabilities of each approved plugin or MCP server. The prompt states the
+server-side write capabilities of each approved plugin or MCP server.
+In particular, a general terminal, browser, delegated agent or external
+MCP service can have independent network, file, credential or messaging
+access. Prompt restrictions and toolset filtering do not constitute
+process isolation and cannot guarantee that arbitrary code or external
+services will never bypass delivery or alter schedules/configuration.
+Exclude these capabilities or enforce isolation and least privilege at
+the host/server level if that guarantee is required. The prompt states the
 actual delivery platform (not the recipient's IDs) so channel-aware tools
 can prepare the correct media. Native Cron still runs locally; Initiative
 validates and delivers the final response. Actual provider tool support
@@ -333,7 +371,15 @@ stale or denied permit. Hermes currently logs this as a local monitor
 failure; this is intentional fail-closed behavior, not a delivery failure.
 The native inference job may start up to 240 seconds after the scheduled
 opportunity, subject to its original execution deadline and active window.
-The separate 300-second claim-to-completion budget remains unchanged.
+The separate claim-to-completion budget defaults to 720 seconds, with
+a 540-second advisory wrap-up line. The native prompt includes the local
+start, soft deadline and hard deadline. A profile-local, read-only tool
+result hook provides at most one advisory warning per execution/tier
+(soft threshold and 90 seconds remaining); non-Initiative and multimodal
+results are unchanged. No warning is guaranteed if no string tool result
+arrives, and a deadline does not forcibly kill a running model or tool.
+The existing delivery fence discards stale output; it is not a native
+execution cancellation mechanism.
 Delivery can wait for the next Gateway housekeeping tick (up to roughly
 60 seconds). A candidate that exceeds its execution deadline or active
 window is discarded.
@@ -441,3 +487,22 @@ permit can be replaced within the same active window. The original execution
 identity remains terminal; a new pending opportunity is scheduled only when
 the exact disabled, completed one-shot job and unchanged security configuration
 are verified. Ambiguous native executions and consumed permits are never retried.
+
+
+## Offline development acceptance
+
+With a compatible Hermes source tree on PYTHONPATH and its Python environment,
+run from the plugin repository:
+
+```sh
+python -m unittest discover -s tests
+python tests/native_acceptance.py
+python tests/native_budget_acceptance.py
+python tests/native_plugin_acceptance.py
+```
+
+The budget acceptance installs into a disposable profile, tests real plugin
+discovery, native job registration, the native tool-result transform entry
+point, bound Cron execution identity, explicit MCP selection and the stale
+delivery fence. It simulates elapsed time with fixture ledger timestamps,
+not a live provider run. None of these scripts sends real messages.

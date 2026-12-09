@@ -15,7 +15,7 @@ def setup_cli(parser):
     parser.add_argument("--reason",help="Operator recovery audit reason")
 
 def settings(raw):
-    if not isinstance(raw,dict) or set(raw)-{"enabled","utc_offset_minutes","start","end","low","high","gap","binding","prompt","cooldown_minutes","delivery_enabled","max_daily","min_gap_minutes","unanswered_weights","enabled_toolsets","cadence_autonomy","cadence_limits","gate_hook","defer_on_blocked","delivery_mode","linked_channels","context_scope","pause_until","artifact_retention_days","auto_prune","autonomous_pause_max_minutes"}:
+    if not isinstance(raw,dict) or set(raw)-{"enabled","utc_offset_minutes","start","end","low","high","gap","binding","prompt","cooldown_minutes","delivery_enabled","max_daily","min_gap_minutes","unanswered_weights","enabled_toolsets","cadence_autonomy","cadence_limits","gate_hook","defer_on_blocked","delivery_mode","linked_channels","context_scope","pause_until","artifact_retention_days","auto_prune","autonomous_pause_max_minutes","run_timeout_seconds","soft_timeout_seconds","toolset_mode","disabled_toolsets"}:
         raise ValueError("invalid shadow settings")
     enabled=raw.get("enabled",False)
     offset=raw.get("utc_offset_minutes",480)
@@ -32,6 +32,8 @@ def settings(raw):
     hook_settings(raw)
     from .toolsets import selected_toolsets
     selected_toolsets(raw)
+    from .budget import timeouts
+    timeouts(raw)
     if raw.get("binding") is not None:
         from .channels import configured
         configured(raw)

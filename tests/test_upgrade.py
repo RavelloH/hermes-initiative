@@ -1,4 +1,5 @@
 import json,sqlite3,unittest,random
+from contextlib import closing
 from datetime import datetime,timezone
 from tempfile import TemporaryDirectory
 from pathlib import Path
@@ -16,7 +17,7 @@ class UpgradeTests(unittest.TestCase):
         with TemporaryDirectory() as tmp:
             home=Path(tmp)
             binding=Binding("photon","private","owner","key")
-            old={"enabled":True,"delivery_enabled":True,"binding":asdict(binding),"unanswered_weights":[1,.6,.25,0],"cadence_autonomy":True,"prompt":"user preference","enabled_toolsets":["search","no_mcp"],"gate_hook":{"script":"/tmp/fixture.py"}}
+            old={"enabled":True,"delivery_enabled":True,"binding":asdict(binding),"unanswered_weights":[1,.6,.25,0],"cadence_autonomy":True,"prompt":"user preference","enabled_toolsets":["search","no_mcp"],"gate_hook":{"script":str(home/"fixture.py")}}
             (home/"config.yaml").write_text(json.dumps({"plugins":{"enabled":["initiative"],"entries":{"initiative":{"settings":{"inference":old}}}}}))
             raw=config(home)
             self.assertEqual(raw,old)
@@ -30,7 +31,7 @@ class UpgradeTests(unittest.TestCase):
             key=job_key(timezone.utc,Daily(),Binding("photon","private","owner","key"))
             due=int(now.timestamp())+12*3600
             path=root/"inference.db"
-            with sqlite3.connect(path) as db:
+            with closing(sqlite3.connect(path)) as db,db:
                 db.execute("CREATE TABLE plans(job TEXT,day TEXT,PRIMARY KEY(job,day))")
                 db.execute("CREATE TABLE occurrences(job TEXT,due INTEGER,status TEXT DEFAULT 'scheduled',reason TEXT,window_end INTEGER,deadline INTEGER,defer_count INTEGER DEFAULT 0,hook_reason TEXT,PRIMARY KEY(job,due))")
                 db.execute("INSERT INTO plans VALUES (?,?)",(key,now.date().isoformat()))

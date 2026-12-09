@@ -1,4 +1,4 @@
-import json,unittest
+import json,unittest,time
 from dataclasses import asdict
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -11,14 +11,25 @@ from hermes_initiative.management import apply as manage
 
 class PairingTests(unittest.TestCase):
     def setUp(self):
-        t=TemporaryDirectory();self.addCleanup(t.cleanup)
+        t=TemporaryDirectory()
+        def cleanup():
+            # Windows may briefly retain SQLite journal directory entries.
+            for attempt in range(5):
+                try:
+                    t.cleanup()
+                    return
+                except OSError as exc:
+                    if getattr(exc,"winerror",None) not in (32,145) or attempt==4:
+                        raise
+                    time.sleep(.1*(attempt+1))
+        self.addCleanup(cleanup)
         self.home=Path(t.name);self.root=self.home/"plugins"/"initiative"
         self.root.mkdir(parents=True);self.data=self.home/"plugin-data"/"fixture"
         self.data.mkdir(parents=True)
         self.a=Binding("photon","a","a","a", "old-thread")
         self.b=Binding("telegram","b","b","b")
         self.c=Binding("discord","c","c","c")
-        self.raw={"enabled":True,"binding":asdict(self.a),"delivery_mode":"auto","prompt":"preserve","gate_hook":{"script":"/tmp/hook.py"}}
+        self.raw={"enabled":True,"binding":asdict(self.a),"delivery_mode":"auto","prompt":"preserve","gate_hook":{"script":str(self.home/"hook.py")}}
         self.write(self.raw)
         self.ctx=MagicMock()
         self.ctx.set_config.side_effect=lambda k,v:self.write({**config(self.home),**v})

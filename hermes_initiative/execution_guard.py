@@ -49,7 +49,10 @@ def permit(home,namespace,run,*,clock=None,activity_reader=read_activity,job_rea
             from .profile_schedule import read_key
             if read_key(path,clock().astimezone(tz),job_key(tz,rule,binding))!=job:return "configuration_changed"
         from .toolsets import effective_toolsets
-        expected_toolsets=effective_toolsets(raw,cfg)
+        try:
+            expected_toolsets=effective_toolsets(raw,cfg)
+        except Exception:
+            return "configuration_changed"
         if job_reader is not None:
             native=job_reader(jid) if jid else None
             if not native or native.get("id")!=jid or native.get("name")!=name or native.get("monitor_script")!="initiative-guard-"+run+".py" or native.get("deliver")!="local" or native.get("failure_deliver")!="local" or native.get("attach_to_session") is not False or native.get("wrap_response") is not False or native.get("enabled_toolsets")!=expected_toolsets:
@@ -57,6 +60,7 @@ def permit(home,namespace,run,*,clock=None,activity_reader=read_activity,job_rea
         binding=channels.by_scope(scope)
         if binding is None or phase not in ("submitting","observed") or not jid or status!="claimed":
             return "identity"
+        # Startup admission only: the running job retains its full execution deadline.
         def in_window():
             stamp=clock().timestamp()
             return deadline is not None and window_end is not None and due<=stamp<=min(deadline,due+240) and stamp<window_end

@@ -67,8 +67,11 @@ last active eligible private route among explicitly linked channels;
 existing fixed configurations retain their destination. Use the direct
 `/initiative link`, `join`, and `confirm` flow to link private channels. See
 [Configuration](docs/configuration.md) for details.
-You can also explicitly approve optional response-preparation plugins,
-such as a sticker toolset, narrow web search, or a named MCP service, in natural language.
+You can explicitly approve individual built-in or plugin toolsets and named MCP
+services, or opt into main-agent toolset inheritance with exclusions. The default
+is still an empty explicit allowlist. The configurable execution budget defaults
+to 12 minutes with a nine-minute advisory wrap-up line. These permissions are
+not a process sandbox; see [Configuration](docs/configuration.md) for boundaries.
 Optional pacing autonomy with owner-configurable limits lets Initiative adapt future contact frequency
 without changing its security permissions. Operators may also configure a
 trusted external Python gate for availability checks, bounded deferrals,

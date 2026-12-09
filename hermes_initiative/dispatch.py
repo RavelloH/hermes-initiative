@@ -5,6 +5,7 @@ No automatic retry on uncertain registration. Real Hermes adapter is pending.
 from dataclasses import dataclass
 import hashlib
 import json
+from datetime import datetime
 
 class BeforeSubmission(RuntimeError):
     """A verified pre-registration block; no native side effect has started."""
@@ -25,7 +26,7 @@ class Submission:
     context_hint: str = ''
     recent_contacts: tuple = ()
 
-def dispatch(store,job,now,activity,policy,rng,scope,read_messages,submit,*,grace=3600,run_timeout=None,prompt='',toolsets=(),target_platform='',gate_hook=None,rule=None,clock=None,defer_on_blocked=False,read_contacts=None):
+def dispatch(store,job,now,activity,policy,rng,scope,read_messages,submit,*,grace=3600,run_timeout=None,soft_timeout=None,prompt='',toolsets=(),target_platform='',gate_hook=None,rule=None,clock=None,defer_on_blocked=False,read_contacts=None):
     # This entrypoint is intended to run in a Hermes no_agent task.
     try:
         gate=store.gate(job,now,activity,policy,rng,grace=grace,run_timeout=run_timeout,defer_rule=rule if defer_on_blocked else None)
@@ -61,6 +62,11 @@ def dispatch(store,job,now,activity,policy,rng,scope,read_messages,submit,*,grac
                      "max_daily":policy.cap,"unanswered":activity.unanswered,
                      "last_chat":local_time(activity.last_chat),"last_sent":local_time(activity.last_sent),
                      "local_time":now.isoformat()}
+        if run_timeout is not None:
+            soft=soft_timeout if soft_timeout is not None else min(540,round(run_timeout*.75))
+            interaction.update(run_timeout_seconds=run_timeout,soft_timeout_seconds=soft,
+                soft_deadline=datetime.fromtimestamp(min(now.timestamp()+soft,claim["deadline"]),now.tzinfo).isoformat(),
+                deadline=datetime.fromtimestamp(claim["deadline"],now.tzinfo).isoformat())
         if activity.last_user_at is not None:interaction["last_user_at"]=local_time(activity.last_user_at)
         request=Submission(name,job,claim["due"],claim["deadline"],claim["revision"],scope,context,prompt,tuple(toolsets),target_platform,interaction,hint,tuple(contacts))
     except Exception:

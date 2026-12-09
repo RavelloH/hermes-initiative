@@ -57,7 +57,9 @@ class GateHookTests(unittest.TestCase):
         req=submissions[0]
         self.assertEqual(req.context_hint,"Workday finished")
         self.assertEqual(req.interaction,{"sent_today":1,"next_contact_number":2,"max_daily":4,"unanswered":0,
-            "last_chat":self.activity.last_chat.isoformat(),"last_sent":self.activity.last_sent.isoformat(),"local_time":self.now.isoformat()})
+            "last_chat":self.activity.last_chat.isoformat(),"last_sent":self.activity.last_sent.isoformat(),"local_time":self.now.isoformat(),
+            "run_timeout_seconds":300,"soft_timeout_seconds":225,
+            "soft_deadline":(self.now+timedelta(seconds=225)).isoformat(),"deadline":(self.now+timedelta(seconds=300)).isoformat()})
         self.assertEqual(context(self.now,self.activity,"telegram",self.due)["last_chat_age_seconds"],7200)
         with patch("cron.jobs.list_jobs",return_value=[]),patch("cron.jobs.create_job",side_effect=lambda **kw:kw):
             prompt=register_dry_run(req,now=self.now)["prompt"]

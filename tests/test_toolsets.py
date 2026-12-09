@@ -7,6 +7,10 @@ from hermes_initiative.dispatch import Submission
 from hermes_initiative.native_probe import register_dry_run
 
 class ToolsetTests(unittest.TestCase):
+    def setUp(self):
+        p=patch("tools.toolsets._get_plugin_toolset_keys",return_value={"xumu_stickers"})
+        p.start()
+        self.addCleanup(p.stop)
     def test_explicit_only(self):
         self.assertEqual(selected_toolsets({}),[])
         self.assertEqual(selected_toolsets({"enabled_toolsets":[]}),[])
@@ -14,7 +18,7 @@ class ToolsetTests(unittest.TestCase):
         self.assertEqual(selected_toolsets({"enabled_toolsets":["xumu_stickers","xumu_stickers"]}),["xumu_stickers"])
         self.assertEqual(checked_toolsets({"enabled_toolsets":["xumu_stickers"]},{}),["xumu_stickers","no_mcp"])
     def test_broad_or_direct_toolsets_refused(self):
-        for invalid in ("all","*","initiative","terminal","messaging","cronjob","web","browser","initiative_cadence","hermes-cli","memory","bad name"):
+        for invalid in ("all","*","initiative","messaging","cronjob","clarify","initiative_cadence","hermes-cli","cronjob_tools","bad name"):
             with self.subTest(invalid=invalid),self.assertRaises(ValueError):
                 selected_toolsets({"enabled_toolsets":[invalid]})
         for invalid in (None,"xumu_stickers",{"xumu_stickers":True},[1]):
@@ -58,3 +62,50 @@ class ToolsetTests(unittest.TestCase):
         self.assertEqual(result["deliver"],"local")
         self.assertFalse(result["attach_to_session"])
         self.assertIn("never send directly",result["prompt"])
+
+    def test_regular_tools_and_unknown(self):
+        names=["terminal","file","web","skills","memory","browser","vision","code_execution","delegation"]
+        self.assertEqual(checked_toolsets({"enabled_toolsets":names},{}),names+["no_mcp"])
+        for n in ("unknown-fixture","cronjob_tools"):
+            with self.assertRaises(ValueError):checked_toolsets({"enabled_toolsets":[n]},{})
+
+    def test_denylist_mcp_exact_resolution(self):
+        from hermes_initiative.toolsets import effective_toolsets
+        from cron.scheduler import _resolve_cron_enabled_toolsets
+        cfg={"platform_toolsets":{"cli":["web","terminal","file","memory","cronjob","clarify","xumu_stickers"]},"agent":{"disabled_toolsets":["file"]},"mcp_servers":{"recalloom":{"command":"fixture"},"other":{"command":"fixture"},"off":{"enabled":False}}}
+        raw={"toolset_mode":"denylist","disabled_toolsets":["terminal","other"]}
+        names=effective_toolsets(raw,cfg)
+        self.assertIn("web",names)
+        self.assertIn("memory",names)
+        self.assertIn("mcp-recalloom",names)
+        for name in ("terminal","file","cronjob","clarify","mcp-other","mcp-off","no_mcp"):
+            self.assertNotIn(name,names)
+        self.assertEqual(_resolve_cron_enabled_toolsets({"enabled_toolsets":names},cfg),names)
+        names=effective_toolsets({**raw,"disabled_toolsets":["terminal","mcp-other","recalloom"]},cfg)
+        self.assertIn("no_mcp",names)
+        self.assertFalse(any(n.startswith("mcp-") for n in names))
+        self.assertEqual(_resolve_cron_enabled_toolsets({"enabled_toolsets":names},cfg),[n for n in names if n!="no_mcp"])
+
+    def test_invalid_mode_and_exclusions(self):
+        for raw in ({"toolset_mode":"other"},{"disabled_toolsets":"web"},{"disabled_toolsets":[False]}):
+            with self.assertRaises(ValueError):selected_toolsets(raw)
+
+    def test_more_than_sixteen_registered_toolsets(self):
+        names=["plugin_fixture_"+str(i) for i in range(24)]
+        with patch("tools.toolsets._get_plugin_toolset_keys",return_value=set(names)):
+            self.assertEqual(checked_toolsets({"enabled_toolsets":names},{}),names+["no_mcp"])
+
+    def test_bound_platform_and_legacy_alias_exclusions(self):
+        from hermes_initiative.toolsets import effective_toolsets
+        cfg={"platform_toolsets":{"telegram":["web","memory","terminal","cronjob"],"cli":["file"]},"agent":{"disabled_toolsets":["memory"]}}
+        raw={"toolset_mode":"denylist","binding":{"source":"telegram"},"disabled_toolsets":["terminal_tools"]}
+        names=effective_toolsets(raw,cfg)
+        self.assertIn("web",names)
+        for name in ("memory","terminal","cronjob","file"):
+            self.assertNotIn(name,names)
+        self.assertIn("no_mcp",names)
+
+    def test_nested_prohibited_bundle_even_before_plugin_discovery(self):
+        with patch.dict("tools.toolsets.TOOLSETS",{"fixture_bundle":{"tools":["web_search"],"includes":["initiative"]}}):
+            with self.assertRaises(ValueError):
+                checked_toolsets({"enabled_toolsets":["fixture_bundle"]},{})
