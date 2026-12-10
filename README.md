@@ -8,6 +8,7 @@ Give your Hermes Agent the initiative to reach out — naturally, thoughtfully,
 and on your terms.
 
 ![Status](https://img.shields.io/badge/status-beta-orange)
+![License](https://img.shields.io/badge/license-MIT-blue)
 ![Release](https://img.shields.io/github/v/release/RavelloH/hermes-initiative?include_prereleases)
 ![Hermes Agent](https://img.shields.io/badge/Hermes-Agent-555555)
 
@@ -119,3 +120,7 @@ the plugin. Already-running inference may finish.
 Built for Hermes Agent.
 
 </div>
+
+## License
+
+Released under the [MIT License](LICENSE).
