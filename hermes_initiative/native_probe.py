@@ -22,6 +22,10 @@ def register_dry_run(request, *, now=None, monitor_script=None):
                    "The eventual delivery platform is "+json.dumps(request.target_platform)+". "
                    "If a response-preparation tool accepts a channel or platform argument, explicitly use that platform; the Cron session itself is not the destination. "
                    "Do not supply recipient IDs or attempt to route delivery.\n")
+    if "stickers" in request.toolsets:
+        tool_note+=("When calling sticker_search, explicitly set its platform argument to "
+                    +json.dumps(request.target_platform)+" for media formatting only, because this Cron job delivers locally before Initiative forwards the response. "
+                    "Copy the returned directive verbatim; do not invent a media path or send directly.\n")
     if "initiative_cadence" in request.toolsets:
         tool_note+=("You may use initiative_adjust_cadence to inspect or adjust future contact pacing, including temporary pauses when explicitly granted, within the user's authorized bounds. Read the effective limits with get before adjusting. "
                     "Do not change permissions, routing, prompts, or other settings. Today's sampled times and this run's delivery policy remain unchanged; "

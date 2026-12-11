@@ -63,6 +63,20 @@ class ToolsetTests(unittest.TestCase):
         self.assertFalse(result["attach_to_session"])
         self.assertIn("never send directly",result["prompt"])
 
+    def test_sticker_platform_hint(self):
+        now=datetime(2026,12,4,12,tzinfo=timezone.utc)
+        stamp=int(now.timestamp())
+        for target in ("telegram","photon"):
+            req=Submission("fixture","job",stamp,stamp+300,"rev","private-route",(),toolsets=("stickers","no_mcp"),target_platform=target)
+            with patch("cron.jobs.list_jobs",return_value=[]),patch("cron.jobs.create_job",side_effect=lambda **kw:kw):
+                result=register_dry_run(req,now=now)
+                self.assertIn('sticker_search, explicitly set its platform argument to '+json.dumps(target),result["prompt"])
+                self.assertEqual(result["deliver"],"local")
+                self.assertNotIn("private-route",result["prompt"])
+                self.assertIn("Copy the returned directive verbatim",result["prompt"])
+                legacy=register_dry_run(replace(req,toolsets=("xumu_stickers",)),now=now)
+                self.assertNotIn("sticker_search, explicitly",legacy["prompt"])
+
     def test_regular_tools_and_unknown(self):
         names=["terminal","file","web","skills","memory","browser","vision","code_execution","delegation"]
         self.assertEqual(checked_toolsets({"enabled_toolsets":names},{}),names+["no_mcp"])
